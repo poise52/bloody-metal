@@ -56,10 +56,12 @@ pub fn Window.close(move w: Window) needs { WindowSys } {
     WindowSys.window_release(raw)
 }
 
-pub fn Drawable.raw(d: Drawable) -> u64 { d.raw }
+pub fn Drawable.texture_view(d: Drawable) -> metal.TextureView needs { WindowSys } {
+    metal.TextureView.from_handle(WindowSys.drawable_texture(d.raw))
+}
 
-pub fn Drawable.texture_raw(d: Drawable) -> u64 needs { WindowSys } {
-    WindowSys.drawable_texture(d.raw)
+pub fn Drawable.handle(d: Drawable) -> metal.DrawableHandle {
+    metal.DrawableHandle.from_handle(d.raw)
 }
 
 pub fn Drawable.present(move d: Drawable) needs { WindowSys } {
