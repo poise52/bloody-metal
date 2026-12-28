@@ -77,11 +77,15 @@ priv fn check_range(start: u64, count: u64, len: u64) fails { MetalError } {
 }
 
 pub fn Device.new_gpu_buffer<T: GpuElement>(d: Device, len: u64) -> GpuBuffer<T> needs { MetalSys } fails { MetalError } {
+    d.new_gpu_buffer_with_mode<T>(len, .Shared)?
+}
+
+pub fn Device.new_gpu_buffer_with_mode<T: GpuElement>(d: Device, len: u64, storage: StorageMode) -> GpuBuffer<T> needs { MetalSys } fails { MetalError } {
     let width = std.mem.size_of<T>()
-    if width > 16 {
-        fail MetalError { kind: .ValidationFailed, detail: "gpu element wider than 16 bytes" }
+    if width == 0 || width > 16 {
+        fail MetalError { kind: .ValidationFailed, detail: "gpu element width must be in 1..16 bytes" }
     }
-    let buffer = d.new_buffer(len * width)?
+    let buffer = d.new_buffer_with_mode(len * width, storage)?
     GpuBuffer { buffer, len }
 }
 
@@ -98,14 +102,14 @@ pub fn GpuBuffer.set<T: GpuElement>(b: GpuBuffer<T>, index: u64, value: T) needs
     let width = std.mem.size_of<T>()
     let tmp: [u8; 16] = [0; 16]
     T.store_le(value, mut tmp[..width], 0)
-    b.buffer.write(index * width, tmp[..width])
+    b.buffer.write(index * width, tmp[..width])?
 }
 
 pub fn GpuBuffer.get<T: GpuElement>(b: GpuBuffer<T>, index: u64) -> T needs { MetalSys } fails { MetalError } {
     check_bounds(index, b.len)?
     let width = std.mem.size_of<T>()
     let tmp: [u8; 16] = [0; 16]
-    b.buffer.read(index * width, mut tmp[..width])
+    b.buffer.read(index * width, mut tmp[..width])?
     T.load_le(tmp[..width], 0)
 }
 
@@ -118,7 +122,7 @@ pub fn GpuBuffer.write_slice<T: GpuElement>(b: GpuBuffer<T>, start: u64, values:
     for i in 0..count {
         T.store_le(values[i], mut bytes.items.slice_mut(0, byte_len), i * width)
     }
-    b.buffer.write(start * width, bytes.view_of())
+    b.buffer.write(start * width, bytes.view_of())?
 }
 
 pub fn GpuBuffer.read_slice<T: GpuElement>(b: GpuBuffer<T>, start: u64, count: u64) -> Vec<T> needs { MetalSys } fails { MetalError } {
@@ -126,7 +130,7 @@ pub fn GpuBuffer.read_slice<T: GpuElement>(b: GpuBuffer<T>, start: u64, count: u
     let width = std.mem.size_of<T>()
     let byte_len = count * width
     let bytes = Vec.zeroed_u8(byte_len)
-    b.buffer.read(start * width, mut bytes.items.slice_mut(0, byte_len))
+    b.buffer.read(start * width, mut bytes.items.slice_mut(0, byte_len))?
     let out = Vec.with_capacity<T>(count)
     for i in 0..count {
         out.push(T.load_le(bytes.items.slice(0, byte_len), i * width))

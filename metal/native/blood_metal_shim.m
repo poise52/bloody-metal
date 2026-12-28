@@ -388,7 +388,20 @@ void bm_arg_table_set_texture(bm_handle table, uint64_t resource_id, uint32_t in
     }
 }
 
-bm_handle bm_buffer_new(bm_handle device, uint64_t len_bytes) {
+void bm_arg_table_set_sampler(bm_handle table, uint64_t resource_id, uint32_t index) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ArgumentTable> tbl = bm_borrow_obj(table);
+            if (tbl) {
+                MTLResourceID rid;
+                rid._impl = resource_id;
+                [tbl setSamplerState:rid atIndex:index];
+            }
+        }
+    }
+}
+
+bm_handle bm_buffer_new(bm_handle device, uint64_t len_bytes, uint32_t storage_mode) {
     @autoreleasepool {
         bm_clear_error();
         id<MTLDevice> dev = bm_borrow_obj(device);
@@ -396,7 +409,16 @@ bm_handle bm_buffer_new(bm_handle device, uint64_t len_bytes) {
             bm_set_error(2, @"invalid device handle");
             return 0;
         }
-        id<MTLBuffer> buf = [dev newBufferWithLength:(NSUInteger)len_bytes options:MTLResourceStorageModeShared];
+        if (len_bytes == 0) {
+            bm_set_error(17, @"buffer length must be greater than zero");
+            return 0;
+        }
+        if (storage_mode != 0u && storage_mode != 2u) {
+            bm_set_error(17, @"unsupported buffer storage mode");
+            return 0;
+        }
+        MTLResourceOptions opts = storage_mode == 2u ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
+        id<MTLBuffer> buf = [dev newBufferWithLength:(NSUInteger)len_bytes options:opts];
         if (!buf) {
             bm_set_error(9, @"failed to allocate MTLBuffer");
             return 0;
@@ -419,35 +441,99 @@ uint64_t bm_buffer_length(bm_handle buffer) {
     }
 }
 
-void bm_buffer_write(bm_handle buffer, uint64_t offset, const uint8_t *src, uint64_t len) {
-    id<MTLBuffer> buf = bm_borrow_obj(buffer);
-    if (!buf || !src || len == 0) {
-        return;
+int32_t bm_buffer_write(bm_handle buffer, uint64_t offset, const uint8_t *src, uint64_t len) {
+    @autoreleasepool {
+        bm_clear_error();
+        id<MTLBuffer> buf = bm_borrow_obj(buffer);
+        if (!buf) {
+            bm_set_error(2, @"invalid buffer handle");
+            return 0;
+        }
+        if (buf.storageMode != MTLStorageModeShared) {
+            bm_set_error(17, @"buffer is not CPU-accessible (use Shared storage)");
+            return 0;
+        }
+        uint64_t buf_len = (uint64_t)buf.length;
+        if (offset > buf_len || len > buf_len - offset) {
+            bm_set_error(19, @"buffer write exceeds buffer bounds");
+            return 0;
+        }
+        if (len == 0) {
+            return 1;
+        }
+        if (!src) {
+            bm_set_error(17, @"buffer write source is null");
+            return 0;
+        }
+        memcpy((uint8_t *)buf.contents + offset, src, (size_t)len);
+        return 1;
     }
-    uint64_t buf_len = (uint64_t)buf.length;
-    if (offset >= buf_len) {
-        return;
-    }
-    uint64_t avail = buf_len - offset;
-    uint64_t n = len < avail ? len : avail;
-    memcpy((uint8_t *)buf.contents + offset, src, (size_t)n);
 }
 
-void bm_buffer_read(bm_handle buffer, uint64_t offset, uint8_t *dst, uint64_t len) {
-    id<MTLBuffer> buf = bm_borrow_obj(buffer);
-    if (!buf || !dst || len == 0) {
-        return;
+int32_t bm_buffer_read(bm_handle buffer, uint64_t offset, uint8_t *dst, uint64_t len) {
+    @autoreleasepool {
+        bm_clear_error();
+        id<MTLBuffer> buf = bm_borrow_obj(buffer);
+        if (!buf) {
+            bm_set_error(2, @"invalid buffer handle");
+            return 0;
+        }
+        if (buf.storageMode != MTLStorageModeShared) {
+            bm_set_error(17, @"buffer is not CPU-accessible (use Shared storage)");
+            return 0;
+        }
+        uint64_t buf_len = (uint64_t)buf.length;
+        if (offset > buf_len || len > buf_len - offset) {
+            bm_set_error(19, @"buffer read exceeds buffer bounds");
+            return 0;
+        }
+        if (len == 0) {
+            return 1;
+        }
+        if (!dst) {
+            bm_set_error(17, @"buffer read destination is null");
+            return 0;
+        }
+        memcpy(dst, (const uint8_t *)buf.contents + offset, (size_t)len);
+        return 1;
     }
-    uint64_t buf_len = (uint64_t)buf.length;
-    if (offset >= buf_len) {
-        return;
-    }
-    uint64_t avail = buf_len - offset;
-    uint64_t n = len < avail ? len : avail;
-    memcpy(dst, (const uint8_t *)buf.contents + offset, (size_t)n);
 }
 
-bm_handle bm_texture_new_2d(bm_handle device, uint32_t pixel_format, uint64_t width, uint64_t height, uint32_t usage) {
+static uint32_t bm_pixel_bytes(uint32_t fmt) {
+    switch (fmt) {
+        case 10:
+            return 1;
+        case 30:
+            return 2;
+        case 70:
+        case 80:
+        case 252:
+            return 4;
+        case 115:
+        case 255:
+        case 260:
+            return 8;
+        case 125:
+            return 16;
+        default:
+            return 0;
+    }
+}
+
+static uint64_t bm_max_mip_levels(uint64_t w, uint64_t h, uint64_t d) {
+    uint64_t m = w > h ? w : h;
+    if (d > m) {
+        m = d;
+    }
+    uint64_t levels = 1;
+    while (m > 1) {
+        m >>= 1;
+        levels++;
+    }
+    return levels;
+}
+
+bm_handle bm_texture_new(bm_handle device, uint32_t pixel_format, uint32_t texture_type, uint64_t width, uint64_t height, uint64_t depth, uint64_t array_length, uint64_t mip_levels, uint32_t sample_count, uint32_t storage_mode, uint32_t usage) {
     @autoreleasepool {
         bm_clear_error();
         id<MTLDevice> dev = bm_borrow_obj(device);
@@ -455,11 +541,72 @@ bm_handle bm_texture_new_2d(bm_handle device, uint32_t pixel_format, uint64_t wi
             bm_set_error(2, @"invalid device handle");
             return 0;
         }
-        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pixel_format
-                                                                                        width:(NSUInteger)width
-                                                                                       height:(NSUInteger)height
-                                                                                    mipmapped:NO];
-        desc.storageMode = MTLStorageModeShared;
+        if (pixel_format == 255u) {
+            bm_set_error(17, @"Depth24UnormStencil8 is unsupported on Apple Silicon; use Depth32FloatStencil8");
+            return 0;
+        }
+        if (bm_pixel_bytes(pixel_format) == 0) {
+            bm_set_error(17, @"unsupported pixel format");
+            return 0;
+        }
+        if (storage_mode != 0u && storage_mode != 2u) {
+            bm_set_error(17, @"unsupported texture storage mode");
+            return 0;
+        }
+        if (width == 0 || height == 0 || depth == 0) {
+            bm_set_error(17, @"texture dimensions must be non-zero");
+            return 0;
+        }
+        if (mip_levels == 0 || mip_levels > 32) {
+            bm_set_error(17, @"invalid texture mipmap level count");
+            return 0;
+        }
+        if (sample_count != 1u) {
+            bm_set_error(17, @"unsupported texture sample count");
+            return 0;
+        }
+        if (usage == 0u) {
+            bm_set_error(17, @"texture usage must be non-zero");
+            return 0;
+        }
+        if (mip_levels > bm_max_mip_levels(width, height, depth)) {
+            bm_set_error(17, @"texture mipmap level count exceeds maximum");
+            return 0;
+        }
+        if (texture_type == 2u) {
+            if (depth != 1 || array_length != 1) {
+                bm_set_error(17, @"2D texture requires depth 1 and array length 1");
+                return 0;
+            }
+        } else if (texture_type == 3u) {
+            if (depth != 1 || array_length < 2 || array_length >= 2048) {
+                bm_set_error(17, @"2D array texture requires depth 1 and array length in 2..2047");
+                return 0;
+            }
+        } else if (texture_type == 5u) {
+            if (width != height || depth != 1 || array_length != 1) {
+                bm_set_error(17, @"cube texture requires square size, depth 1 and array length 1");
+                return 0;
+            }
+        } else if (texture_type == 7u) {
+            if (array_length != 1) {
+                bm_set_error(17, @"3D texture requires array length 1");
+                return 0;
+            }
+        } else {
+            bm_set_error(17, @"unsupported texture type");
+            return 0;
+        }
+        MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+        desc.textureType = (MTLTextureType)texture_type;
+        desc.pixelFormat = (MTLPixelFormat)pixel_format;
+        desc.width = (NSUInteger)width;
+        desc.height = (NSUInteger)height;
+        desc.depth = (NSUInteger)depth;
+        desc.mipmapLevelCount = (NSUInteger)mip_levels;
+        desc.sampleCount = (NSUInteger)sample_count;
+        desc.arrayLength = (NSUInteger)array_length;
+        desc.storageMode = storage_mode == 2u ? MTLStorageModePrivate : MTLStorageModeShared;
         desc.usage = (MTLTextureUsage)usage;
         id<MTLTexture> tex = [dev newTextureWithDescriptor:desc];
         if (!tex) {
@@ -491,12 +638,167 @@ uint64_t bm_texture_height(bm_handle texture) {
     }
 }
 
+uint64_t bm_texture_depth(bm_handle texture) {
+    @autoreleasepool {
+        id<MTLTexture> tex = bm_borrow_obj(texture);
+        return tex ? (uint64_t)tex.depth : 0;
+    }
+}
+
+uint64_t bm_texture_mip_levels(bm_handle texture) {
+    @autoreleasepool {
+        id<MTLTexture> tex = bm_borrow_obj(texture);
+        return tex ? (uint64_t)tex.mipmapLevelCount : 0;
+    }
+}
+
+uint64_t bm_texture_array_length(bm_handle texture) {
+    @autoreleasepool {
+        id<MTLTexture> tex = bm_borrow_obj(texture);
+        return tex ? (uint64_t)tex.arrayLength : 0;
+    }
+}
+
+int32_t bm_texture_upload_region(bm_handle texture, uint64_t x, uint64_t y, uint64_t z, uint64_t width, uint64_t height, uint64_t depth, uint64_t mip_level, uint64_t slice, const uint8_t *src, uint64_t src_len, uint64_t bytes_per_row, uint64_t bytes_per_image) {
+    @autoreleasepool {
+        bm_clear_error();
+        id<MTLTexture> tex = bm_borrow_obj(texture);
+        if (!tex) {
+            bm_set_error(2, @"invalid texture handle");
+            return 0;
+        }
+        if (tex.storageMode != MTLStorageModeShared) {
+            bm_set_error(17, @"texture upload requires Shared storage");
+            return 0;
+        }
+        uint32_t bpp = bm_pixel_bytes((uint32_t)tex.pixelFormat);
+        if (bpp == 0) {
+            bm_set_error(17, @"unsupported texture format for upload");
+            return 0;
+        }
+        if (mip_level >= tex.mipmapLevelCount) {
+            bm_set_error(19, @"upload mip level out of range");
+            return 0;
+        }
+        uint64_t mw = tex.width >> mip_level;
+        uint64_t mh = tex.height >> mip_level;
+        uint64_t md = tex.depth >> mip_level;
+        if (mw == 0) {
+            mw = 1;
+        }
+        if (mh == 0) {
+            mh = 1;
+        }
+        if (md == 0) {
+            md = 1;
+        }
+        if (width == 0 || height == 0 || depth == 0) {
+            bm_set_error(17, @"upload region dimensions must be non-zero");
+            return 0;
+        }
+        if (x > mw || width > mw - x || y > mh || height > mh - y || z > md || depth > md - z) {
+            bm_set_error(19, @"upload region exceeds texture bounds");
+            return 0;
+        }
+        MTLTextureType tt = tex.textureType;
+        if (tt == MTLTextureType3D) {
+            if (slice != 0) {
+                bm_set_error(19, @"3D texture upload slice must be zero");
+                return 0;
+            }
+        } else if (tt == MTLTextureTypeCube) {
+            if (slice >= 6) {
+                bm_set_error(19, @"cube texture upload slice out of range");
+                return 0;
+            }
+            if (depth != 1) {
+                bm_set_error(17, @"texture slice upload requires region depth 1");
+                return 0;
+            }
+        } else if (tt == MTLTextureType2DArray) {
+            if (slice >= tex.arrayLength) {
+                bm_set_error(19, @"array texture upload slice out of range");
+                return 0;
+            }
+            if (depth != 1) {
+                bm_set_error(17, @"texture slice upload requires region depth 1");
+                return 0;
+            }
+        } else if (tt == MTLTextureType2D) {
+            if (slice != 0 || depth != 1) {
+                bm_set_error(19, @"2D texture upload requires slice 0 and region depth 1");
+                return 0;
+            }
+        } else {
+            bm_set_error(17, @"unsupported texture type for upload");
+            return 0;
+        }
+        if (!src) {
+            bm_set_error(17, @"upload source is null");
+            return 0;
+        }
+        if (width > UINT64_MAX / bpp) {
+            bm_set_error(17, @"upload row size overflow");
+            return 0;
+        }
+        uint64_t min_row = width * bpp;
+        if (bytes_per_row < min_row) {
+            bm_set_error(17, @"bytes_per_row is smaller than the upload region row");
+            return 0;
+        }
+        if (height > UINT64_MAX / bytes_per_row) {
+            bm_set_error(17, @"upload image size overflow");
+            return 0;
+        }
+        uint64_t plane = bytes_per_row * height;
+        MTLRegion region = MTLRegionMake3D((NSUInteger)x, (NSUInteger)y, (NSUInteger)z, (NSUInteger)width, (NSUInteger)height, (NSUInteger)depth);
+        if (tt == MTLTextureType3D) {
+            uint64_t bpi = bytes_per_image == 0 ? plane : bytes_per_image;
+            if (bpi < plane) {
+                bm_set_error(17, @"bytes_per_image is smaller than one region slice");
+                return 0;
+            }
+            if (depth > 1 && bpi > (UINT64_MAX - plane) / (depth - 1)) {
+                bm_set_error(17, @"3D upload size overflow");
+                return 0;
+            }
+            uint64_t required = (depth - 1) * bpi + plane;
+            if (src_len < required) {
+                bm_set_error(17, @"source buffer is too small for 3D upload");
+                return 0;
+            }
+            [tex replaceRegion:region mipmapLevel:(NSUInteger)mip_level slice:0 withBytes:src bytesPerRow:(NSUInteger)bytes_per_row bytesPerImage:(NSUInteger)bpi];
+        } else if (tt == MTLTextureType2DArray || tt == MTLTextureTypeCube) {
+            if (src_len < plane) {
+                bm_set_error(17, @"source buffer is too small for texture upload");
+                return 0;
+            }
+            [tex replaceRegion:region mipmapLevel:(NSUInteger)mip_level slice:(NSUInteger)slice withBytes:src bytesPerRow:(NSUInteger)bytes_per_row bytesPerImage:(NSUInteger)plane];
+        } else {
+            if (src_len < plane) {
+                bm_set_error(17, @"source buffer is too small for texture upload");
+                return 0;
+            }
+            [tex replaceRegion:region mipmapLevel:(NSUInteger)mip_level withBytes:src bytesPerRow:(NSUInteger)bytes_per_row];
+        }
+        return 1;
+    }
+}
+
 int32_t bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t dst_len, uint64_t bytes_per_row, uint64_t width, uint64_t height) {
     @autoreleasepool {
         bm_clear_error();
         id<MTLTexture> tex = bm_borrow_obj(texture);
         if (!tex) {
             bm_set_error(2, @"invalid texture handle");
+            return 0;
+        }
+        if (tex.storageMode != MTLStorageModeShared) {
+            bm_set_error(17, @"texture readback requires Shared storage");
+            return 0;
+        }
+        if (tex.textureType != MTLTextureType2D) {
+            bm_set_error(17, @"texture readback supports 2D textures only");
             return 0;
         }
         if (width == 0 || height == 0 || width > tex.width || height > tex.height) {
@@ -523,6 +825,46 @@ int32_t bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t dst_len, 
         MTLRegion region = MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height);
         [tex getBytes:dst bytesPerRow:(NSUInteger)bytes_per_row fromRegion:region mipmapLevel:0];
         return 1;
+    }
+}
+
+bm_handle bm_sampler_new(bm_handle device, uint32_t min_filter, uint32_t mag_filter, uint32_t mip_filter, uint32_t address_mode, uint32_t anisotropy) {
+    @autoreleasepool {
+        bm_clear_error();
+        id<MTLDevice> dev = bm_borrow_obj(device);
+        if (!dev) {
+            bm_set_error(2, @"invalid device handle");
+            return 0;
+        }
+        if (min_filter > 1u || mag_filter > 1u || mip_filter > 2u || address_mode > 5u) {
+            bm_set_error(20, @"invalid sampler filter or address mode");
+            return 0;
+        }
+        if (anisotropy < 1u || anisotropy > 16u) {
+            bm_set_error(20, @"sampler anisotropy must be in 1..16");
+            return 0;
+        }
+        MTLSamplerDescriptor *desc = [[MTLSamplerDescriptor alloc] init];
+        desc.minFilter = (MTLSamplerMinMagFilter)min_filter;
+        desc.magFilter = (MTLSamplerMinMagFilter)mag_filter;
+        desc.mipFilter = (MTLSamplerMipFilter)mip_filter;
+        desc.sAddressMode = (MTLSamplerAddressMode)address_mode;
+        desc.tAddressMode = (MTLSamplerAddressMode)address_mode;
+        desc.rAddressMode = (MTLSamplerAddressMode)address_mode;
+        desc.maxAnisotropy = (NSUInteger)anisotropy;
+        id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:desc];
+        if (!smp) {
+            bm_set_error(20, @"failed to create MTLSamplerState");
+            return 0;
+        }
+        return bm_retain_obj(smp);
+    }
+}
+
+uint64_t bm_sampler_resource_id(bm_handle sampler) {
+    @autoreleasepool {
+        id<MTLSamplerState> smp = bm_borrow_obj(sampler);
+        return smp ? smp.gpuResourceID._impl : 0;
     }
 }
 

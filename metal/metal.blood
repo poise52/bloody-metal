@@ -9,6 +9,7 @@ pub linear struct ResidencySet { priv raw: u64 }
 pub linear struct ArgumentTable { priv raw: u64 }
 pub linear struct Buffer { priv raw: u64 }
 pub linear struct Texture { priv raw: u64 }
+pub linear struct Sampler { priv raw: u64 }
 pub linear struct SharedEvent { priv raw: u64 }
 pub linear struct Compiler { priv raw: u64 }
 pub linear struct Library { priv raw: u64 }
@@ -93,13 +94,26 @@ pub fn Device.new_arg_table(d: Device, max_buffers: u32, max_textures: u32, max_
 }
 
 pub fn Device.new_buffer(d: Device, len_bytes: u64) -> Buffer needs { MetalSys } fails { MetalError } {
-    let raw = check_handle(MetalSys.buffer_new(d.raw, len_bytes))?
+    d.new_buffer_with_mode(len_bytes, .Shared)?
+}
+
+pub fn Device.new_buffer_with_mode(d: Device, len_bytes: u64, storage: StorageMode) -> Buffer needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.buffer_new(d.raw, len_bytes, storage.to_raw()))?
     Buffer { raw }
 }
 
-pub fn Device.new_texture_2d(d: Device, format: PixelFormat, width: u64, height: u64, usage: u32) -> Texture needs { MetalSys } fails { MetalError } {
-    let raw = check_handle(MetalSys.texture_new_2d(d.raw, format.to_raw(), width, height, usage))?
+pub fn Device.new_texture(d: Device, desc: TextureDesc) -> Texture needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.texture_new(d.raw, desc.format.to_raw(), desc.texture_type.to_raw(), desc.width, desc.height, desc.depth, desc.array_length, desc.mip_levels, desc.sample_count.to_u32(), desc.storage.to_raw(), desc.usage))?
     Texture { raw }
+}
+
+pub fn Device.new_texture_2d(d: Device, format: PixelFormat, width: u64, height: u64, usage: u32) -> Texture needs { MetalSys } fails { MetalError } {
+    d.new_texture(TextureDesc.tex2d(format, width, height, usage))?
+}
+
+pub fn Device.new_sampler(d: Device, desc: SamplerDesc) -> Sampler needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.sampler_new(d.raw, desc.min_filter.to_raw(), desc.mag_filter.to_raw(), desc.mip_filter.to_raw(), desc.address_mode.to_raw(), desc.anisotropy))?
+    Sampler { raw }
 }
 
 pub fn Device.new_event(d: Device) -> SharedEvent needs { MetalSys } fails { MetalError } {
@@ -321,6 +335,10 @@ pub fn ArgumentTable.set_texture(t: ArgumentTable, tex: Texture, index: u32) nee
     MetalSys.arg_table_set_texture(t.raw, tex.resource_id(), index)
 }
 
+pub fn ArgumentTable.set_sampler(t: ArgumentTable, s: Sampler, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_sampler(t.raw, MetalSys.sampler_resource_id(s.raw), index)
+}
+
 pub fn ArgumentTable.release(move t: ArgumentTable) needs { MetalSys } {
     let ArgumentTable { raw } = move t
     MetalSys.release(raw)
@@ -334,12 +352,16 @@ pub fn Buffer.len(b: Buffer) -> u64 needs { MetalSys } {
     MetalSys.buffer_length(b.raw)
 }
 
-pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { MetalSys } {
-    MetalSys.buffer_write(b.raw, offset, src, src.len())
+pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write(b.raw, offset, src, src.len()) == 0 {
+        fail last_error()
+    }
 }
 
-pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { MetalSys } {
-    MetalSys.buffer_read(b.raw, offset, mut dst, dst.len())
+pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_read(b.raw, offset, mut dst, dst.len()) == 0 {
+        fail last_error()
+    }
 }
 
 pub fn Buffer.release(move b: Buffer) needs { MetalSys } {
@@ -363,6 +385,24 @@ pub fn Texture.height(t: Texture) -> u64 needs { MetalSys } {
     MetalSys.texture_height(t.raw)
 }
 
+pub fn Texture.depth(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_depth(t.raw)
+}
+
+pub fn Texture.mip_levels(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_mip_levels(t.raw)
+}
+
+pub fn Texture.array_length(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_array_length(t.raw)
+}
+
+pub fn Texture.upload_region(t: Texture, x: u64, y: u64, z: u64, width: u64, height: u64, depth: u64, mip_level: u64, slice: u64, src: [u8], bytes_per_row: u64, bytes_per_image: u64) needs { MetalSys } fails { MetalError } {
+    if MetalSys.texture_upload_region(t.raw, x, y, z, width, height, depth, mip_level, slice, src, src.len(), bytes_per_row, bytes_per_image) == 0 {
+        fail last_error()
+    }
+}
+
 pub fn Texture.read_rgba(t: Texture, mut dst: [u8], bytes_per_row: u64) needs { MetalSys } fails { MetalError } {
     let w = t.width()
     let h = t.height()
@@ -379,6 +419,11 @@ pub fn Texture.read_rgba(t: Texture, mut dst: [u8], bytes_per_row: u64) needs { 
 
 pub fn Texture.release(move t: Texture) needs { MetalSys } {
     let Texture { raw } = move t
+    MetalSys.release(raw)
+}
+
+pub fn Sampler.release(move s: Sampler) needs { MetalSys } {
+    let Sampler { raw } = move s
     MetalSys.release(raw)
 }
 

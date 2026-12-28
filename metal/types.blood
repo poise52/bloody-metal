@@ -47,6 +47,9 @@ pub fn MetalErrorKind.from_code(code: i32) -> MetalErrorKind {
         16 => .RenderPipelineFailed
         17 => .ValidationFailed
         18 => .GpuExecutionFailed
+        19 => .OutOfBounds
+        20 => .SamplerFailed
+        21 => .DepthStencilFailed
         _ => .Unknown
     }
 }
@@ -62,6 +65,12 @@ pub enum PixelFormat {
     Rgba8Unorm
     Bgra8Unorm
     R8Unorm
+    Rg8Unorm
+    Rgba16Float
+    Rgba32Float
+    Depth32Float
+    Depth24UnormStencil8
+    Depth32FloatStencil8
 }
 
 pub fn PixelFormat.to_raw(f: PixelFormat) -> u32 {
@@ -69,6 +78,162 @@ pub fn PixelFormat.to_raw(f: PixelFormat) -> u32 {
         .Rgba8Unorm => 70
         .Bgra8Unorm => 80
         .R8Unorm => 10
+        .Rg8Unorm => 30
+        .Rgba16Float => 115
+        .Rgba32Float => 125
+        .Depth32Float => 252
+        .Depth24UnormStencil8 => 255
+        .Depth32FloatStencil8 => 260
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StorageMode {
+    Shared
+    Private
+}
+
+pub fn StorageMode.to_raw(m: StorageMode) -> u32 {
+    match m {
+        .Shared => 0
+        .Private => 2
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TextureType {
+    Type2D
+    Type2DArray
+    TypeCube
+    Type3D
+}
+
+pub fn TextureType.to_raw(t: TextureType) -> u32 {
+    match t {
+        .Type2D => 2
+        .Type2DArray => 3
+        .TypeCube => 5
+        .Type3D => 7
+    }
+}
+
+@derive(Copy, Eq)
+pub struct TextureDesc {
+    pub format: PixelFormat
+    pub texture_type: TextureType
+    pub width: u64
+    pub height: u64
+    pub depth: u64
+    pub array_length: u64
+    pub mip_levels: u64
+    pub sample_count: u64
+    pub storage: StorageMode
+    pub usage: u32
+}
+
+pub fn TextureDesc.tex2d(format: PixelFormat, width: u64, height: u64, usage: u32) -> TextureDesc {
+    TextureDesc {
+        format
+        texture_type: .Type2D
+        width
+        height
+        depth: 1
+        array_length: 1
+        mip_levels: 1
+        sample_count: 1
+        storage: .Shared
+        usage
+    }
+}
+
+pub fn TextureDesc.tex2d_mips(format: PixelFormat, width: u64, height: u64, mip_levels: u64, usage: u32) -> TextureDesc {
+    TextureDesc {
+        format
+        texture_type: .Type2D
+        width
+        height
+        depth: 1
+        array_length: 1
+        mip_levels
+        sample_count: 1
+        storage: .Shared
+        usage
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Filter {
+    Nearest
+    Linear
+}
+
+pub fn Filter.to_raw(f: Filter) -> u32 {
+    match f {
+        .Nearest => 0
+        .Linear => 1
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MipFilter {
+    NotMipmapped
+    Nearest
+    Linear
+}
+
+pub fn MipFilter.to_raw(f: MipFilter) -> u32 {
+    match f {
+        .NotMipmapped => 0
+        .Nearest => 1
+        .Linear => 2
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AddressMode {
+    ClampToEdge
+    MirrorClampToEdge
+    Repeat
+    MirrorRepeat
+    ClampToZero
+}
+
+pub fn AddressMode.to_raw(m: AddressMode) -> u32 {
+    match m {
+        .ClampToEdge => 0
+        .MirrorClampToEdge => 1
+        .Repeat => 2
+        .MirrorRepeat => 3
+        .ClampToZero => 4
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SamplerDesc {
+    pub min_filter: Filter
+    pub mag_filter: Filter
+    pub mip_filter: MipFilter
+    pub address_mode: AddressMode
+    pub anisotropy: u32
+}
+
+pub fn SamplerDesc.linear() -> SamplerDesc {
+    SamplerDesc {
+        min_filter: .Linear
+        mag_filter: .Linear
+        mip_filter: .NotMipmapped
+        address_mode: .ClampToEdge
+        anisotropy: 1
+    }
+}
+
+pub fn SamplerDesc.nearest() -> SamplerDesc {
+    SamplerDesc {
+        min_filter: .Nearest
+        mag_filter: .Nearest
+        mip_filter: .NotMipmapped
+        address_mode: .ClampToEdge
+        anisotropy: 1
     }
 }
 

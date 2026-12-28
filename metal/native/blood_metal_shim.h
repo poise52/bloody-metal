@@ -76,18 +76,26 @@ void bm_residency_set_commit(bm_handle set);
 bm_handle bm_arg_table_new(bm_handle device, uint32_t max_buffers, uint32_t max_textures, uint32_t max_samplers);
 void bm_arg_table_set_address(bm_handle table, uint64_t gpu_address, uint32_t index);
 void bm_arg_table_set_texture(bm_handle table, uint64_t resource_id, uint32_t index);
+void bm_arg_table_set_sampler(bm_handle table, uint64_t resource_id, uint32_t index);
 
-bm_handle bm_buffer_new(bm_handle device, uint64_t len_bytes);
+bm_handle bm_buffer_new(bm_handle device, uint64_t len_bytes, uint32_t storage_mode);
 uint64_t bm_buffer_gpu_address(bm_handle buffer);
 uint64_t bm_buffer_length(bm_handle buffer);
-void bm_buffer_write(bm_handle buffer, uint64_t offset, const uint8_t *src, uint64_t len);
-void bm_buffer_read(bm_handle buffer, uint64_t offset, uint8_t *dst, uint64_t len);
+int32_t bm_buffer_write(bm_handle buffer, uint64_t offset, const uint8_t *src, uint64_t len);
+int32_t bm_buffer_read(bm_handle buffer, uint64_t offset, uint8_t *dst, uint64_t len);
 
-bm_handle bm_texture_new_2d(bm_handle device, uint32_t pixel_format, uint64_t width, uint64_t height, uint32_t usage);
+bm_handle bm_texture_new(bm_handle device, uint32_t pixel_format, uint32_t texture_type, uint64_t width, uint64_t height, uint64_t depth, uint64_t array_length, uint64_t mip_levels, uint32_t sample_count, uint32_t storage_mode, uint32_t usage);
 uint64_t bm_texture_resource_id(bm_handle texture);
 uint64_t bm_texture_width(bm_handle texture);
 uint64_t bm_texture_height(bm_handle texture);
+uint64_t bm_texture_depth(bm_handle texture);
+uint64_t bm_texture_mip_levels(bm_handle texture);
+uint64_t bm_texture_array_length(bm_handle texture);
+int32_t bm_texture_upload_region(bm_handle texture, uint64_t x, uint64_t y, uint64_t z, uint64_t width, uint64_t height, uint64_t depth, uint64_t mip_level, uint64_t slice, const uint8_t *src, uint64_t src_len, uint64_t bytes_per_row, uint64_t bytes_per_image);
 int32_t bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t dst_len, uint64_t bytes_per_row, uint64_t width, uint64_t height);
+
+bm_handle bm_sampler_new(bm_handle device, uint32_t min_filter, uint32_t mag_filter, uint32_t mip_filter, uint32_t address_mode, uint32_t anisotropy);
+uint64_t bm_sampler_resource_id(bm_handle sampler);
 
 bm_handle bm_event_new(bm_handle device);
 uint64_t bm_event_signaled_value(bm_handle event);

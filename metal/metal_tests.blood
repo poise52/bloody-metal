@@ -237,6 +237,223 @@ fragment float4 fs_tint(constant TintUniform &u [[buffer(0)]]) {
     }
 }
 
+priv fn tex_desc(format: PixelFormat, texture_type: TextureType, width: u64, height: u64, depth: u64, array_length: u64, mip_levels: u64, storage: StorageMode, usage: u32) -> TextureDesc {
+    TextureDesc { format, texture_type, width, height, depth, array_length, mip_levels, sample_count: 1, storage, usage }
+}
+
+priv fn expect_texture_format(dev: Device, format: PixelFormat) needs { MetalSys } fails { MetalError } {
+    let tex = dev.new_texture(tex_desc(format, .Type2D, 4, 4, 1, 1, 1, .Private, USAGE_SHADER_READ))?
+    assert tex.width() == 4
+    assert tex.height() == 4
+    assert tex.depth() == 1
+    assert tex.mip_levels() == 1
+    assert tex.array_length() == 1
+    tex.release()
+}
+
+test "texture upload and sampler filters on Metal 4" {
+    provide { MetalSys } {
+        let w: u64 = 32
+        let h: u64 = 32
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct VOut { float4 pos [[position]]; float2 uv; };
+vertex VOut vs_full(uint vid [[vertex_id]]) {
+    float2 p[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    float2 uv[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
+    VOut o;
+    o.pos = float4(p[vid], 0.0, 1.0);
+    o.uv = uv[vid];
+    return o;
+}
+fragment float4 fs_texture(VOut in [[stage_in]],
+                           texture2d<float> tex [[texture(0)]],
+                           sampler smp [[sampler(0)]]) {
+    return tex.sample(smp, in.uv);
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pso = comp.new_render_pipeline(lib, "vs_full", "fs_texture", .Rgba8Unorm)?
+        defer pso.release()
+        let rt = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt.release()
+        let tex = dev.new_texture_2d(.Rgba8Unorm, 2, 2, USAGE_SHADER_READ)?
+        defer tex.release()
+        let px: [u8; 16] = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
+        tex.upload_region(0, 0, 0, 2, 2, 1, 0, 0, px[..], 8, 16)?
+        let nearest = dev.new_sampler(SamplerDesc.nearest())?
+        defer nearest.release()
+        let linear = dev.new_sampler(SamplerDesc.linear())?
+        defer linear.release()
+        let tbl = dev.new_arg_table(0, 1, 1)?
+        defer tbl.release()
+        tbl.set_texture(tex, 0)
+
+        rs.add_texture(rt)
+        rs.add_texture(tex)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        let bpr = w * 4
+        let c = (h / 2) * bpr + (w / 2) * 4
+
+        tbl.set_sampler(nearest, 0)
+        ring.begin()?
+        let enc_n = ring.begin_render(rt.view(), .Clear, .Store, clear)?
+        enc_n.set_pipeline(pso)
+        enc_n.set_viewport(vp)
+        enc_n.set_fragment_arg_table(tbl)
+        enc_n.draw(.Triangle, 0, 3, 1)
+        enc_n.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        let pix_n = Vec.filled<u8>(bpr * h, 0)
+        rt.read_rgba(mut pix_n.items.slice_mut(0, bpr * h), bpr)?
+        assert pix_n[c] >= 250 && pix_n[c + 1] >= 250 && pix_n[c + 2] >= 250 && pix_n[c + 3] == 255
+
+        tbl.set_sampler(linear, 0)
+        ring.begin()?
+        let enc_l = ring.begin_render(rt.view(), .Clear, .Store, clear)?
+        enc_l.set_pipeline(pso)
+        enc_l.set_viewport(vp)
+        enc_l.set_fragment_arg_table(tbl)
+        enc_l.draw(.Triangle, 0, 3, 1)
+        enc_l.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        let pix_l = Vec.filled<u8>(bpr * h, 0)
+        rt.read_rgba(mut pix_l.items.slice_mut(0, bpr * h), bpr)?
+        assert pix_l[c] >= 115 && pix_l[c] <= 145
+        assert pix_l[c + 1] >= 115 && pix_l[c + 1] <= 145
+        assert pix_l[c + 2] >= 115 && pix_l[c + 2] <= 145
+        assert pix_l[c + 3] >= 250
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "storage modes, extended formats and texture types" {
+    provide { MetalSys } {
+        let dev = Device.default()?
+        defer dev.release()
+
+        let data: [u8; 4] = [1, 2, 3, 4]
+        let buf = dev.new_buffer_with_mode(16, .Shared)?
+        defer buf.release()
+        buf.write(4, data[..])?
+        let got = Vec.filled<u8>(4, 0)
+        buf.read(4, mut got.items.slice_mut(0, 4))?
+        assert got[0] == 1 && got[1] == 2 && got[2] == 3 && got[3] == 4
+        let oob = try { buf.write(14, data[..])?; false } catch { err => err.kind == .OutOfBounds }
+        assert oob
+
+        let priv_buf = dev.new_buffer_with_mode(16, .Private)?
+        defer priv_buf.release()
+        assert priv_buf.gpu_address() != 0
+        let priv_err = try { priv_buf.write(0, data[..])?; false } catch { err => err.kind == .ValidationFailed }
+        assert priv_err
+        let gp = dev.new_gpu_buffer_with_mode<f32>(4, .Private)?
+        defer gp.release()
+        let gp_err = try { gp.set(0, 1.0)?; false } catch { err => err.kind == .ValidationFailed }
+        assert gp_err
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        rs.add_gpu_buffer(gp)
+        rs.commit()
+
+        expect_texture_format(dev, .Rg8Unorm)?
+        expect_texture_format(dev, .Rgba16Float)?
+        expect_texture_format(dev, .Rgba32Float)?
+        expect_texture_format(dev, .Depth32Float)?
+        expect_texture_format(dev, .Depth32FloatStencil8)?
+        let legacy_depth = try {
+            let t = dev.new_texture(tex_desc(.Depth24UnormStencil8, .Type2D, 4, 4, 1, 1, 1, .Private, USAGE_SHADER_READ))?
+            t.release()
+            false
+        } catch { err => err.kind == .ValidationFailed }
+        assert legacy_depth
+
+        let priv_tex = dev.new_texture(tex_desc(.Rgba8Unorm, .Type2D, 2, 2, 1, 1, 1, .Private, USAGE_RENDER_TARGET | USAGE_SHADER_READ))?
+        defer priv_tex.release()
+        let px: [u8; 16] = [255; 16]
+        let up_err = try { priv_tex.upload_region(0, 0, 0, 2, 2, 1, 0, 0, px[..], 8, 16)?; false } catch { err => err.kind == .ValidationFailed }
+        assert up_err
+        let rd_buf = Vec.filled<u8>(16, 0)
+        let rd_err = try { priv_tex.read_rgba(mut rd_buf.items.slice_mut(0, 16), 8)?; false } catch { err => err.kind == .ValidationFailed }
+        assert rd_err
+
+        let mips = dev.new_texture(TextureDesc.tex2d_mips(.Rgba8Unorm, 8, 8, 4, USAGE_SHADER_READ))?
+        defer mips.release()
+        assert mips.mip_levels() == 4
+        let tiny = Vec.filled<u8>(16, 0)
+        let tiny_err = try { mips.read_rgba(mut tiny.items.slice_mut(0, 16), 32)?; false } catch { err => err.kind == .OutOfBounds }
+        assert tiny_err
+        let row_err = try { mips.read_rgba(mut tiny.items.slice_mut(0, 16), 8)?; false } catch { err => err.kind == .ValidationFailed }
+        assert row_err
+
+        let arr = dev.new_texture(tex_desc(.Rgba8Unorm, .Type2DArray, 4, 4, 1, 3, 2, .Shared, USAGE_SHADER_READ))?
+        defer arr.release()
+        assert arr.array_length() == 3 && arr.mip_levels() == 2
+        let solid = Vec.filled<u8>(64, 255)
+        arr.upload_region(0, 0, 0, 4, 4, 1, 0, 0, solid.view_of(), 16, 64)?
+        arr.upload_region(0, 0, 0, 2, 2, 1, 1, 2, solid.view_of(), 8, 16)?
+        let slice_err = try { arr.upload_region(0, 0, 0, 4, 4, 1, 0, 3, solid.view_of(), 16, 64)?; false } catch { err => err.kind == .OutOfBounds }
+        assert slice_err
+        let mip_err = try { arr.upload_region(0, 0, 0, 4, 4, 1, 2, 0, solid.view_of(), 16, 64)?; false } catch { err => err.kind == .OutOfBounds }
+        assert mip_err
+
+        let cube = dev.new_texture(tex_desc(.Rgba8Unorm, .TypeCube, 4, 4, 1, 1, 1, .Shared, USAGE_SHADER_READ))?
+        defer cube.release()
+        for face in 0..6 {
+            cube.upload_region(0, 0, 0, 4, 4, 1, 0, face, solid.view_of(), 16, 64)?
+        }
+        let face_err = try { cube.upload_region(0, 0, 0, 4, 4, 1, 0, 6, solid.view_of(), 16, 64)?; false } catch { err => err.kind == .OutOfBounds }
+        assert face_err
+
+        let vol = dev.new_texture(tex_desc(.Rgba8Unorm, .Type3D, 2, 2, 2, 1, 1, .Shared, USAGE_SHADER_READ))?
+        defer vol.release()
+        assert vol.depth() == 2
+        let vol_px = Vec.filled<u8>(32, 200)
+        vol.upload_region(0, 0, 0, 2, 2, 2, 0, 0, vol_px.view_of(), 8, 16)?
+
+        let bad_cube = try {
+            let t = dev.new_texture(tex_desc(.Rgba8Unorm, .TypeCube, 4, 2, 1, 1, 1, .Shared, USAGE_SHADER_READ))?
+            t.release()
+            false
+        } catch { err => err.kind == .ValidationFailed }
+        assert bad_cube
+        let bad_arr = try {
+            let t = dev.new_texture(tex_desc(.Rgba8Unorm, .Type2DArray, 4, 4, 1, 1, 1, .Shared, USAGE_SHADER_READ))?
+            t.release()
+            false
+        } catch { err => err.kind == .ValidationFailed }
+        assert bad_arr
+
+        let smp = dev.new_sampler(SamplerDesc { min_filter: .Linear, mag_filter: .Linear, mip_filter: .Linear, address_mode: .Repeat, anisotropy: 8 })?
+        defer smp.release()
+        let bad_smp = try {
+            let s = dev.new_sampler(SamplerDesc { min_filter: .Linear, mag_filter: .Linear, mip_filter: .NotMipmapped, address_mode: .ClampToEdge, anisotropy: 0 })?
+            s.release()
+            false
+        } catch { err => err.kind == .SamplerFailed }
+        assert bad_smp
+    }
+}
+
 test "GpuBuffer slice IO and bounds errors" {
     provide { MetalSys } {
         let dev = Device.default()?
