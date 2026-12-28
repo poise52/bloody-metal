@@ -7,5 +7,6 @@ Workspace {
         "examples/compute",
         "examples/triangle",
         "examples/sdf_cards",
+        "examples/textured_cube",
     ]
 }

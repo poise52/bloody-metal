@@ -1,0 +1,10 @@
+// Offscreen Metal 4 textured cube example with depth buffer, indexed draw, sampler and abi.Metal uniforms.
+Package {
+    name: "example_textured_cube"
+    entry: "example_textured_cube.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "abi", source: .Blood }
+        Dep { name: "metal", allow_ffi: true }
+    ]
+}

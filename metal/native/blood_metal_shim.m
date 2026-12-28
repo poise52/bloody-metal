@@ -1217,9 +1217,15 @@ bm_handle bm_compute_pipeline_new(bm_handle compiler, bm_handle library, const u
                 bm_set_error(2, @"invalid compiler or library handle");
                 return 0;
             }
+            NSString *name = bm_ns_string(fn_name, fn_len);
+            id<MTLFunction> fn = [lib newFunctionWithName:name];
+            if (!fn || fn.functionType != MTLFunctionTypeKernel) {
+                bm_set_error(15, [@"compute function not found or not a kernel: " stringByAppendingString:name]);
+                return 0;
+            }
             MTL4LibraryFunctionDescriptor *fn_desc = [[MTL4LibraryFunctionDescriptor alloc] init];
             fn_desc.library = lib;
-            fn_desc.name = bm_ns_string(fn_name, fn_len);
+            fn_desc.name = name;
             MTL4ComputePipelineDescriptor *pipe_desc = [[MTL4ComputePipelineDescriptor alloc] init];
             pipe_desc.computeFunctionDescriptor = fn_desc;
             NSError *err = nil;
@@ -1294,12 +1300,24 @@ static bm_handle bm_create_render_pipeline(bm_handle compiler, bm_handle library
                     return 0;
                 }
             }
+            NSString *vs_str = bm_ns_string(vs_name, vs_len);
+            id<MTLFunction> vs_fn = [lib newFunctionWithName:vs_str];
+            if (!vs_fn || vs_fn.functionType != MTLFunctionTypeVertex) {
+                bm_set_error(16, [@"vertex function not found or not a vertex shader: " stringByAppendingString:vs_str]);
+                return 0;
+            }
+            NSString *fs_str = bm_ns_string(fs_name, fs_len);
+            id<MTLFunction> fs_fn = [lib newFunctionWithName:fs_str];
+            if (!fs_fn || fs_fn.functionType != MTLFunctionTypeFragment) {
+                bm_set_error(16, [@"fragment function not found or not a fragment shader: " stringByAppendingString:fs_str]);
+                return 0;
+            }
             MTL4LibraryFunctionDescriptor *vs_desc = [[MTL4LibraryFunctionDescriptor alloc] init];
             vs_desc.library = lib;
-            vs_desc.name = bm_ns_string(vs_name, vs_len);
+            vs_desc.name = vs_str;
             MTL4LibraryFunctionDescriptor *fs_desc = [[MTL4LibraryFunctionDescriptor alloc] init];
             fs_desc.library = lib;
-            fs_desc.name = bm_ns_string(fs_name, fs_len);
+            fs_desc.name = fs_str;
             MTL4RenderPipelineDescriptor *pipe_desc = [[MTL4RenderPipelineDescriptor alloc] init];
             pipe_desc.vertexFunctionDescriptor = vs_desc;
             pipe_desc.fragmentFunctionDescriptor = fs_desc;
