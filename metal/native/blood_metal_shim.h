@@ -87,7 +87,7 @@ bm_handle bm_texture_new_2d(bm_handle device, uint32_t pixel_format, uint64_t wi
 uint64_t bm_texture_resource_id(bm_handle texture);
 uint64_t bm_texture_width(bm_handle texture);
 uint64_t bm_texture_height(bm_handle texture);
-void bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t bytes_per_row, uint64_t width, uint64_t height);
+int32_t bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t dst_len, uint64_t bytes_per_row, uint64_t width, uint64_t height);
 
 bm_handle bm_event_new(bm_handle device);
 uint64_t bm_event_signaled_value(bm_handle event);

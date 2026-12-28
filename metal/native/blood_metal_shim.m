@@ -491,14 +491,38 @@ uint64_t bm_texture_height(bm_handle texture) {
     }
 }
 
-void bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t bytes_per_row, uint64_t width, uint64_t height) {
+int32_t bm_texture_read_rgba(bm_handle texture, uint8_t *dst, uint64_t dst_len, uint64_t bytes_per_row, uint64_t width, uint64_t height) {
     @autoreleasepool {
+        bm_clear_error();
         id<MTLTexture> tex = bm_borrow_obj(texture);
-        if (!tex || !dst || width == 0 || height == 0) {
-            return;
+        if (!tex) {
+            bm_set_error(2, @"invalid texture handle");
+            return 0;
+        }
+        if (width == 0 || height == 0 || width > tex.width || height > tex.height) {
+            bm_set_error(17, @"texture read region exceeds texture bounds");
+            return 0;
+        }
+        if (tex.pixelFormat != MTLPixelFormatRGBA8Unorm) {
+            bm_set_error(17, @"texture readback requires Rgba8Unorm format");
+            return 0;
+        }
+        uint64_t min_row = width * 4u;
+        if (bytes_per_row < min_row) {
+            bm_set_error(17, @"bytes_per_row is smaller than width * 4");
+            return 0;
+        }
+        if (height == 0 || bytes_per_row > dst_len / height) {
+            bm_set_error(17, @"destination buffer is too small for texture readback");
+            return 0;
+        }
+        if (!dst) {
+            bm_set_error(17, @"destination buffer is null");
+            return 0;
         }
         MTLRegion region = MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height);
         [tex getBytes:dst bytesPerRow:(NSUInteger)bytes_per_row fromRegion:region mipmapLevel:0];
+        return 1;
     }
 }
 

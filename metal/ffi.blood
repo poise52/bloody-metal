@@ -73,7 +73,7 @@ pub extern service MetalSys {
     fn texture_resource_id(texture: u64) -> u64 = "bm_texture_resource_id"
     fn texture_width(texture: u64) -> u64 = "bm_texture_width"
     fn texture_height(texture: u64) -> u64 = "bm_texture_height"
-    fn texture_read_rgba(texture: u64, @ptr mut dst: [u8], bytes_per_row: u64, width: u64, height: u64) = "bm_texture_read_rgba"
+    fn texture_read_rgba(texture: u64, @ptr mut dst: [u8], dst_len: u64, bytes_per_row: u64, width: u64, height: u64) -> i32 = "bm_texture_read_rgba"
 
     fn event_new(device: u64) -> u64 = "bm_event_new"
     fn event_signaled_value(event: u64) -> u64 = "bm_event_signaled_value"

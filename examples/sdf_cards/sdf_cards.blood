@@ -10,15 +10,6 @@ priv struct FrameUniforms {
     pad: f32
 }
 
-priv fn write_f32_le(mut out: [u8], idx: u64, val: f32) {
-    let bits = val.to_bits()
-    let off = idx * 4
-    out[off] = (bits & 255).to_u8()
-    out[off + 1] = ((bits >> 8) & 255).to_u8()
-    out[off + 2] = ((bits >> 16) & 255).to_u8()
-    out[off + 3] = ((bits >> 24) & 255).to_u8()
-}
-
 pub fn main() needs { std.sys.Stdio } fails { metal.MetalError, std.sys.IoError } {
     provide { metal.MetalSys, metal_window.WindowSys } {
         let header = abi.metal_header([abi.Metal.metal_decl(Option<FrameUniforms>.None)])
@@ -103,20 +94,10 @@ fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer
         defer dev.release()
         let queue = dev.new_command_queue()?
         defer queue.release()
-        let a0 = dev.new_command_allocator()?
-        defer a0.release()
-        let a1 = dev.new_command_allocator()?
-        defer a1.release()
-        let a2 = dev.new_command_allocator()?
-        defer a2.release()
-        let cb = dev.new_command_buffer()?
-        defer cb.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
         let rs = dev.new_residency_set()?
         defer rs.release()
-        let tbl = dev.new_arg_table(1, 0, 0)?
-        defer tbl.release()
-        let ev = dev.new_event()?
-        defer ev.release()
         let comp = dev.new_compiler()?
         defer comp.release()
         let lib = comp.new_library_source(dev, msl)?
@@ -124,12 +105,26 @@ fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer
         let pso = comp.new_render_pipeline(lib, "vs_main", "fs_main", .Bgra8Unorm)?
         defer pso.release()
 
-        let ubuf = dev.new_buffer(16)?
-        defer ubuf.release()
-        rs.add_buffer(ubuf)
+        let u0 = dev.new_gpu_buffer<f32>(4)?
+        defer u0.release()
+        let u1 = dev.new_gpu_buffer<f32>(4)?
+        defer u1.release()
+        let u2 = dev.new_gpu_buffer<f32>(4)?
+        defer u2.release()
+        rs.add_gpu_buffer(u0)
+        rs.add_gpu_buffer(u1)
+        rs.add_gpu_buffer(u2)
         rs.commit()
         queue.add_residency_set(rs)
-        tbl.set_buffer(ubuf, 0)
+        let tbl0 = dev.new_arg_table(1, 0, 0)?
+        defer tbl0.release()
+        let tbl1 = dev.new_arg_table(1, 0, 0)?
+        defer tbl1.release()
+        let tbl2 = dev.new_arg_table(1, 0, 0)?
+        defer tbl2.release()
+        tbl0.set_gpu_buffer(u0, 0)
+        tbl1.set_gpu_buffer(u1, 0)
+        tbl2.set_gpu_buffer(u2, 0)
 
         let .Some(win) = metal_window.Window.open(1280, 720, "bloody-metal · Metal 4 SDF Cards", dev) else {
             std.sys.Stdio.write_out("failed to open window\n")?
@@ -140,54 +135,51 @@ fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer
         let start_ns = std.perf.now_ns()
         let fps_t0 = start_ns
         let fps_frames: u64 = 0
-        let frame_idx: u64 = 0
-        let ubytes = Vec.filled<u8>(16, 0)
         let clear = metal.ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
         while win.pump() {
-            let slot = frame_idx % 3
-            if frame_idx >= 3 {
-                let _ = ev.wait(frame_idx - 2, 1000)
-            }
-            if slot == 0 { a0.reset() }
-            else if slot == 1 { a1.reset() }
-            else { a2.reset() }
-
             let .Some(drawable) = win.next_drawable() else { continue }
             errdefer drawable.discard()
+            ring.begin()?
+            let slot = ring.slot()
             let now_ns = std.perf.now_ns()
             let t = ((now_ns - start_ns).to_f64() / 1000000000.0).to_f32()
             let w = win.width()
             let h = win.height()
 
-            write_f32_le(mut ubytes.items.slice_mut(0, 16), 0, w.to_f32())
-            write_f32_le(mut ubytes.items.slice_mut(0, 16), 1, h.to_f32())
-            write_f32_le(mut ubytes.items.slice_mut(0, 16), 2, t)
-            write_f32_le(mut ubytes.items.slice_mut(0, 16), 3, 0.0)
-            ubuf.write(0, ubytes.view_of())
+            if slot == 0 {
+                u0.set(0, w.to_f32())?
+                u0.set(1, h.to_f32())?
+                u0.set(2, t)?
+                u0.set(3, 0.0)?
+            } else if slot == 1 {
+                u1.set(0, w.to_f32())?
+                u1.set(1, h.to_f32())?
+                u1.set(2, t)?
+                u1.set(3, 0.0)?
+            } else {
+                u2.set(0, w.to_f32())?
+                u2.set(1, h.to_f32())?
+                u2.set(2, t)?
+                u2.set(3, 0.0)?
+            }
 
             let vp = metal.Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
-            let draw_raw = drawable.raw()
-            let tex_raw = drawable.texture_raw()
-
-            if slot == 0 { cb.begin(a0) }
-            else if slot == 1 { cb.begin(a1) }
-            else { cb.begin(a2) }
-            let enc = cb.begin_render_raw(tex_raw, .DontCare, .Store, clear)?
+            let enc = ring.begin_render(drawable.texture_view(), .DontCare, .Store, clear)?
             enc.set_pipeline(pso)
             enc.set_viewport(vp)
-            enc.set_fragment_arg_table(tbl)
+            if slot == 0 { enc.set_fragment_arg_table(tbl0) }
+            else if slot == 1 { enc.set_fragment_arg_table(tbl1) }
+            else { enc.set_fragment_arg_table(tbl2) }
             enc.draw(.Triangle, 0, 3, 1)
             enc.end()
-            cb.end()
 
-            queue.wait_drawable_raw(draw_raw)
-            queue.commit(cb)
-            queue.signal_drawable_raw(draw_raw)
-            queue.signal_event(ev, frame_idx + 1)
+            let handle = drawable.handle()
+            queue.wait_drawable(handle)
+            ring.commit(queue)
+            queue.signal_drawable(handle)
             drawable.present()
 
-            frame_idx += 1
             fps_frames += 1
             let dt_ns = now_ns - fps_t0
             if dt_ns >= 500000000 {
@@ -197,7 +189,7 @@ fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer
                 fps_frames = 0
             }
         }
-        let _ = ev.wait(frame_idx, 2000)
+        let _ = ring.wait_idle(2000)
         queue.remove_residency_set(rs)
     }
 }

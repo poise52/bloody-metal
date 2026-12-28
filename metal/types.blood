@@ -1,9 +1,59 @@
-// Public value types, enums, and error records for Metal 4 operations.
+// Public value types, enums, typed error kinds, and usage constants for Metal 4 operations.
 namespace metal
+
+@derive(Copy, Eq, Show)
+pub enum MetalErrorKind {
+    DeviceMissing
+    InvalidHandle
+    Metal4Unsupported
+    CommandQueueFailed
+    CommandAllocatorFailed
+    CommandBufferFailed
+    ResidencySetFailed
+    ArgumentTableFailed
+    BufferFailed
+    TextureFailed
+    EventFailed
+    CompilerFailed
+    ShaderCompileFailed
+    LibraryLoadFailed
+    ComputePipelineFailed
+    RenderPipelineFailed
+    SamplerFailed
+    DepthStencilFailed
+    GpuExecutionFailed
+    OutOfBounds
+    ValidationFailed
+    Unknown
+}
+
+pub fn MetalErrorKind.from_code(code: i32) -> MetalErrorKind {
+    match code {
+        1 => .DeviceMissing
+        2 => .InvalidHandle
+        3 => .CommandQueueFailed
+        4 => .Metal4Unsupported
+        5 => .CommandAllocatorFailed
+        6 => .CommandBufferFailed
+        7 => .ResidencySetFailed
+        8 => .ArgumentTableFailed
+        9 => .BufferFailed
+        10 => .TextureFailed
+        11 => .EventFailed
+        12 => .CompilerFailed
+        13 => .ShaderCompileFailed
+        14 => .LibraryLoadFailed
+        15 => .ComputePipelineFailed
+        16 => .RenderPipelineFailed
+        17 => .ValidationFailed
+        18 => .GpuExecutionFailed
+        _ => .Unknown
+    }
+}
 
 @derive(Eq, Show)
 pub struct MetalError {
-    pub code: i32
+    pub kind: MetalErrorKind
     pub detail: str
 }
 

@@ -17,12 +17,25 @@ pub linear struct RenderPipeline { priv raw: u64 }
 pub linear struct ComputeEncoder { priv raw: u64 }
 pub linear struct RenderEncoder { priv raw: u64 }
 
+@derive(Copy, Eq)
+pub struct TextureView { priv raw: u64 }
+@derive(Copy, Eq)
+pub struct DrawableHandle { priv raw: u64 }
+
+pub fn TextureView.from_handle(raw: u64) -> TextureView {
+    TextureView { raw }
+}
+
+pub fn DrawableHandle.from_handle(raw: u64) -> DrawableHandle {
+    DrawableHandle { raw }
+}
+
 priv fn last_error() -> MetalError needs { MetalSys } {
     let code = MetalSys.last_error_code()
     let buf = Vec.filled<u8>(512, 0)
     let n = MetalSys.last_error_copy(mut buf.items.slice_mut(0, 512), 512)
     let detail = std.text.from_utf8_slice(buf.items.slice(0, n)) catch { std.Malformed { .. } => "metal error" }
-    MetalError { code, detail }
+    MetalError { kind: MetalErrorKind.from_code(code), detail }
 }
 
 priv fn check_handle(raw: u64) -> u64 needs { MetalSys } fails { MetalError } {
@@ -107,20 +120,22 @@ pub fn CommandQueue.remove_residency_set(q: CommandQueue, s: ResidencySet) needs
     MetalSys.command_queue_remove_residency_set(q.raw, s.raw)
 }
 
-pub fn CommandQueue.commit(q: CommandQueue, cb: CommandBuffer) needs { MetalSys } {
-    MetalSys.command_queue_commit(q.raw, cb.raw)
+pub fn CommandQueue.commit(q: CommandQueue, move cb: CommandBuffer) needs { MetalSys } {
+    let CommandBuffer { raw } = move cb
+    MetalSys.command_queue_commit(q.raw, raw)
+    MetalSys.release(raw)
 }
 
 pub fn CommandQueue.signal_event(q: CommandQueue, ev: SharedEvent, value: u64) needs { MetalSys } {
     MetalSys.command_queue_signal_event(q.raw, ev.raw, value)
 }
 
-pub fn CommandQueue.wait_drawable_raw(q: CommandQueue, drawable_raw: u64) needs { MetalSys } {
-    MetalSys.command_queue_wait_drawable(q.raw, drawable_raw)
+pub fn CommandQueue.wait_drawable(q: CommandQueue, drawable: DrawableHandle) needs { MetalSys } {
+    MetalSys.command_queue_wait_drawable(q.raw, drawable.raw)
 }
 
-pub fn CommandQueue.signal_drawable_raw(q: CommandQueue, drawable_raw: u64) needs { MetalSys } {
-    MetalSys.command_queue_signal_drawable(q.raw, drawable_raw)
+pub fn CommandQueue.signal_drawable(q: CommandQueue, drawable: DrawableHandle) needs { MetalSys } {
+    MetalSys.command_queue_signal_drawable(q.raw, drawable.raw)
 }
 
 pub fn CommandQueue.release(move q: CommandQueue) needs { MetalSys } {
@@ -155,9 +170,9 @@ pub fn CommandBuffer.begin_compute(cb: CommandBuffer) -> ComputeEncoder needs { 
     ComputeEncoder { raw }
 }
 
-pub fn CommandBuffer.begin_render_raw(cb: CommandBuffer, target_raw: u64, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+pub fn CommandBuffer.begin_render(cb: CommandBuffer, target: TextureView, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
     let desc = RawRenderPassDesc {
-        target_texture: target_raw
+        target_texture: target.raw
         load_action: load.to_raw()
         store_action: store.to_raw()
         clear
@@ -166,8 +181,107 @@ pub fn CommandBuffer.begin_render_raw(cb: CommandBuffer, target_raw: u64, load: 
     RenderEncoder { raw }
 }
 
-pub fn CommandBuffer.begin_render(cb: CommandBuffer, target: Texture, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
-    cb.begin_render_raw(target.raw, load, store, clear)?
+pub linear struct FrameRing {
+    priv alloc0: CommandAllocator
+    priv alloc1: CommandAllocator
+    priv alloc2: CommandAllocator
+    priv cb0: CommandBuffer
+    priv cb1: CommandBuffer
+    priv cb2: CommandBuffer
+    priv event: SharedEvent
+    priv next: u64
+}
+
+pub fn Device.new_frame_ring(d: Device) -> FrameRing needs { MetalSys } fails { MetalError } {
+    let alloc0 = d.new_command_allocator()?
+    errdefer alloc0.release()
+    let alloc1 = d.new_command_allocator()?
+    errdefer alloc1.release()
+    let alloc2 = d.new_command_allocator()?
+    errdefer alloc2.release()
+    let cb0 = d.new_command_buffer()?
+    errdefer cb0.release()
+    let cb1 = d.new_command_buffer()?
+    errdefer cb1.release()
+    let cb2 = d.new_command_buffer()?
+    errdefer cb2.release()
+    let event = d.new_event()?
+    errdefer event.release()
+    FrameRing { alloc0, alloc1, alloc2, cb0, cb1, cb2, event, next: 0 }
+}
+
+pub fn FrameRing.slot(r: FrameRing) -> u64 {
+    r.next % 3
+}
+
+pub fn FrameRing.index(r: FrameRing) -> u64 {
+    r.next
+}
+
+pub fn FrameRing.begin(r: FrameRing) needs { MetalSys } fails { MetalError } {
+    if r.next >= 3 {
+        if !r.event.wait(r.next - 2, 10000) {
+            fail MetalError { kind: .GpuExecutionFailed, detail: "frame ring wait timed out" }
+        }
+    }
+    let slot = r.next % 3
+    if slot == 0 {
+        r.alloc0.reset()
+        r.cb0.begin(r.alloc0)
+    } else if slot == 1 {
+        r.alloc1.reset()
+        r.cb1.begin(r.alloc1)
+    } else {
+        r.alloc2.reset()
+        r.cb2.begin(r.alloc2)
+    }
+}
+
+pub fn FrameRing.begin_compute(r: FrameRing) -> ComputeEncoder needs { MetalSys } fails { MetalError } {
+    let slot = r.next % 3
+    if slot == 0 { return r.cb0.begin_compute()? }
+    if slot == 1 { return r.cb1.begin_compute()? }
+    r.cb2.begin_compute()?
+}
+
+pub fn FrameRing.begin_render(r: FrameRing, target: TextureView, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    let slot = r.next % 3
+    if slot == 0 { return r.cb0.begin_render(target, load, store, clear)? }
+    if slot == 1 { return r.cb1.begin_render(target, load, store, clear)? }
+    r.cb2.begin_render(target, load, store, clear)?
+}
+
+pub fn FrameRing.commit(mut r: FrameRing, q: CommandQueue) needs { MetalSys } {
+    let slot = r.next % 3
+    if slot == 0 {
+        r.cb0.end()
+        MetalSys.command_queue_commit(q.raw, r.cb0.raw)
+    } else if slot == 1 {
+        r.cb1.end()
+        MetalSys.command_queue_commit(q.raw, r.cb1.raw)
+    } else {
+        r.cb2.end()
+        MetalSys.command_queue_commit(q.raw, r.cb2.raw)
+    }
+    MetalSys.command_queue_signal_event(q.raw, r.event.raw, r.next + 1)
+    r.next = r.next + 1
+}
+
+pub fn FrameRing.wait_idle(r: FrameRing, timeout_ms: u64) -> bool needs { MetalSys } {
+    if r.next == 0 { return true }
+    r.event.wait(r.next, timeout_ms)
+}
+
+pub fn FrameRing.release(move r: FrameRing) needs { MetalSys } {
+    let FrameRing { alloc0, alloc1, alloc2, cb0, cb1, cb2, event, next } = move r
+    let _ = next
+    alloc0.release()
+    alloc1.release()
+    alloc2.release()
+    cb0.release()
+    cb1.release()
+    cb2.release()
+    event.release()
 }
 
 pub fn ResidencySet.add_buffer(s: ResidencySet, b: Buffer) needs { MetalSys } {
@@ -233,7 +347,9 @@ pub fn Buffer.release(move b: Buffer) needs { MetalSys } {
     MetalSys.release(raw)
 }
 
-pub fn Texture.raw(t: Texture) -> u64 { t.raw }
+pub fn Texture.view(t: Texture) -> TextureView {
+    TextureView { raw: t.raw }
+}
 
 pub fn Texture.resource_id(t: Texture) -> u64 needs { MetalSys } {
     MetalSys.texture_resource_id(t.raw)
@@ -247,8 +363,18 @@ pub fn Texture.height(t: Texture) -> u64 needs { MetalSys } {
     MetalSys.texture_height(t.raw)
 }
 
-pub fn Texture.read_rgba(t: Texture, mut dst: [u8], bytes_per_row: u64) needs { MetalSys } {
-    MetalSys.texture_read_rgba(t.raw, mut dst, bytes_per_row, t.width(), t.height())
+pub fn Texture.read_rgba(t: Texture, mut dst: [u8], bytes_per_row: u64) needs { MetalSys } fails { MetalError } {
+    let w = t.width()
+    let h = t.height()
+    if bytes_per_row < w * 4 {
+        fail MetalError { kind: .ValidationFailed, detail: "bytes_per_row is smaller than width * 4" }
+    }
+    if h == 0 || bytes_per_row > dst.len() / h {
+        fail MetalError { kind: .OutOfBounds, detail: "destination buffer is too small for texture readback" }
+    }
+    if MetalSys.texture_read_rgba(t.raw, mut dst, dst.len(), bytes_per_row, w, h) == 0 {
+        fail last_error()
+    }
 }
 
 pub fn Texture.release(move t: Texture) needs { MetalSys } {
