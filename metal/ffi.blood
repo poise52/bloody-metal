@@ -11,12 +11,38 @@ pub struct ClearColor {
 }
 
 @repr(C)
-@derive(Copy)
 pub struct RawRenderPassDesc {
-    pub target_texture: u64
-    pub load_action: u32
-    pub store_action: u32
-    pub clear: ClearColor
+    pub color_textures: [u64; 4]
+    pub resolve_textures: [u64; 4]
+    pub depth_texture: u64
+    pub stencil_texture: u64
+    pub clear_depth: f64
+    pub clear_r: [f64; 4]
+    pub clear_g: [f64; 4]
+    pub clear_b: [f64; 4]
+    pub clear_a: [f64; 4]
+    pub color_loads: [u32; 4]
+    pub color_stores: [u32; 4]
+    pub color_count: u32
+    pub clear_stencil: u32
+    pub depth_load: u32
+    pub depth_store: u32
+    pub stencil_load: u32
+    pub stencil_store: u32
+}
+
+@repr(C)
+pub struct RawPipelineDesc {
+    pub color_formats: [u32; 4]
+    pub color_count: u32
+    pub sample_count: u32
+    pub depth_format: u32
+    pub blend_mode: u32
+    pub vertex_stride: u32
+    pub vertex_attr_count: u32
+    pub vertex_formats: [u32; 8]
+    pub vertex_offsets: [u32; 8]
+    pub vertex_locations: [u32; 8]
 }
 
 @repr(C)
@@ -43,6 +69,8 @@ pub extern service MetalSys {
     fn command_queue_add_residency_set(queue: u64, set: u64) = "bm_command_queue_add_residency_set"
     fn command_queue_remove_residency_set(queue: u64, set: u64) = "bm_command_queue_remove_residency_set"
     fn command_queue_commit(queue: u64, cmd_buf: u64) = "bm_command_queue_commit"
+    fn command_queue_commit_many(queue: u64, @ptr handles: [u64], count: u64) = "bm_command_queue_commit_many"
+    fn command_queue_commit_with_feedback(queue: u64, cmd_buf: u64, feedback: u64) = "bm_command_queue_commit_with_feedback"
     fn command_queue_signal_event(queue: u64, event: u64, value: u64) = "bm_command_queue_signal_event"
     fn command_queue_wait_drawable(queue: u64, drawable: u64) = "bm_command_queue_wait_drawable"
     fn command_queue_signal_drawable(queue: u64, drawable: u64) = "bm_command_queue_signal_drawable"
@@ -53,11 +81,19 @@ pub extern service MetalSys {
     fn command_buffer_new(device: u64) -> u64 = "bm_command_buffer_new"
     fn command_buffer_begin(cmd_buf: u64, allocator: u64) = "bm_command_buffer_begin"
     fn command_buffer_end(cmd_buf: u64) = "bm_command_buffer_end"
+    fn command_buffer_set_label(cmd_buf: u64, @ptr label: [u8], len: u64) = "bm_command_buffer_set_label"
+    fn command_buffer_push_debug_group(cmd_buf: u64, @ptr label: [u8], len: u64) = "bm_command_buffer_push_debug_group"
+    fn command_buffer_pop_debug_group(cmd_buf: u64) = "bm_command_buffer_pop_debug_group"
+    fn command_encoder_set_label(encoder: u64, @ptr label: [u8], len: u64) = "bm_command_encoder_set_label"
+    fn command_encoder_push_debug_group(encoder: u64, @ptr label: [u8], len: u64) = "bm_command_encoder_push_debug_group"
+    fn command_encoder_pop_debug_group(encoder: u64) = "bm_command_encoder_pop_debug_group"
 
     fn residency_set_new(device: u64) -> u64 = "bm_residency_set_new"
     fn residency_set_add(set: u64, allocation: u64) = "bm_residency_set_add"
     fn residency_set_remove(set: u64, allocation: u64) = "bm_residency_set_remove"
     fn residency_set_commit(set: u64) = "bm_residency_set_commit"
+    fn residency_set_add_many(set: u64, @ptr handles: [u64], count: u64) = "bm_residency_set_add_many"
+    fn residency_set_remove_many(set: u64, @ptr handles: [u64], count: u64) = "bm_residency_set_remove_many"
 
     fn arg_table_new(device: u64, max_buffers: u32, max_textures: u32, max_samplers: u32) -> u64 = "bm_arg_table_new"
     fn arg_table_set_address(table: u64, gpu_address: u64, index: u32) = "bm_arg_table_set_address"
@@ -83,6 +119,12 @@ pub extern service MetalSys {
     fn sampler_new(device: u64, min_filter: u32, mag_filter: u32, mip_filter: u32, address_mode: u32, anisotropy: u32) -> u64 = "bm_sampler_new"
     fn sampler_resource_id(sampler: u64) -> u64 = "bm_sampler_resource_id"
 
+    fn feedback_new() -> u64 = "bm_feedback_new"
+    fn feedback_gpu_time_ms(feedback: u64) -> f64 = "bm_feedback_gpu_time_ms"
+    fn feedback_has_result(feedback: u64) -> u32 = "bm_feedback_has_result"
+    fn feedback_error_code(feedback: u64) -> i32 = "bm_feedback_error_code"
+    fn feedback_error_copy(feedback: u64, @ptr mut out: [u8], cap: u64) -> u64 = "bm_feedback_error_copy"
+
     fn event_new(device: u64) -> u64 = "bm_event_new"
     fn event_signaled_value(event: u64) -> u64 = "bm_event_signaled_value"
     fn event_wait(event: u64, value: u64, timeout_ms: u64) -> i32 = "bm_event_wait"
@@ -93,11 +135,17 @@ pub extern service MetalSys {
 
     fn compute_pipeline_new(compiler: u64, library: u64, @ptr fn_name: [u8], fn_len: u64) -> u64 = "bm_compute_pipeline_new"
     fn render_pipeline_new(compiler: u64, library: u64, @ptr vs_name: [u8], vs_len: u64, @ptr fs_name: [u8], fs_len: u64, pixel_format: u32) -> u64 = "bm_render_pipeline_new"
+    fn render_pipeline_new_desc(compiler: u64, library: u64, @ptr vs_name: [u8], vs_len: u64, @ptr fs_name: [u8], fs_len: u64, desc: RawPipelineDesc) -> u64 = "bm_render_pipeline_new_desc"
+    fn depth_stencil_new(device: u64, compare_func: u32, depth_write: u32) -> u64 = "bm_depth_stencil_new"
 
     fn compute_encoder_begin(cmd_buf: u64) -> u64 = "bm_compute_encoder_begin"
     fn compute_encoder_set_pipeline(encoder: u64, pipeline: u64) = "bm_compute_encoder_set_pipeline"
     fn compute_encoder_set_arg_table(encoder: u64, table: u64) = "bm_compute_encoder_set_arg_table"
     fn compute_encoder_dispatch_threads(encoder: u64, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) = "bm_compute_encoder_dispatch_threads"
+    fn compute_encoder_copy_buffer(encoder: u64, src: u64, src_offset: u64, dst: u64, dst_offset: u64, size: u64) = "bm_compute_encoder_copy_buffer"
+    fn compute_encoder_copy_buffer_to_texture(encoder: u64, buffer: u64, buffer_offset: u64, bytes_per_row: u64, bytes_per_image: u64, width: u64, height: u64, depth: u64, texture: u64, slice: u64, level: u64, origin_x: u64, origin_y: u64, origin_z: u64) = "bm_compute_encoder_copy_buffer_to_texture"
+    fn compute_encoder_copy_texture(encoder: u64, src: u64, dst: u64) = "bm_compute_encoder_copy_texture"
+    fn compute_encoder_barrier(encoder: u64, after_stages: u64, before_stages: u64, visibility_options: u64) = "bm_compute_encoder_barrier"
     fn compute_encoder_end(encoder: u64) = "bm_compute_encoder_end"
 
     fn render_encoder_begin(cmd_buf: u64, desc: RawRenderPassDesc) -> u64 = "bm_render_encoder_begin"
@@ -106,5 +154,10 @@ pub extern service MetalSys {
     fn render_encoder_set_vertex_arg_table(encoder: u64, table: u64) = "bm_render_encoder_set_vertex_arg_table"
     fn render_encoder_set_fragment_arg_table(encoder: u64, table: u64) = "bm_render_encoder_set_fragment_arg_table"
     fn render_encoder_draw(encoder: u64, primitive_type: u32, vertex_start: u64, vertex_count: u64, instance_count: u64) = "bm_render_encoder_draw"
+    fn render_encoder_draw_indexed(encoder: u64, primitive_type: u32, index_count: u64, index_type: u32, index_buffer_address: u64, index_buffer_length: u64, instance_count: u64) = "bm_render_encoder_draw_indexed"
+    fn render_encoder_set_depth_stencil_state(encoder: u64, state: u64) = "bm_render_encoder_set_depth_stencil_state"
+    fn render_encoder_set_scissor(encoder: u64, x: u64, y: u64, width: u64, height: u64) = "bm_render_encoder_set_scissor"
+    fn render_encoder_set_cull_mode(encoder: u64, mode: u32) = "bm_render_encoder_set_cull_mode"
+    fn render_encoder_set_front_facing(encoder: u64, winding: u32) = "bm_render_encoder_set_front_facing"
     fn render_encoder_end(encoder: u64) = "bm_render_encoder_end"
 }

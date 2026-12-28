@@ -1,0 +1,88 @@
+// Typed u16/u32 index buffer over a Metal 4 shared buffer with element-count bounds checks.
+namespace metal
+
+pub linear struct IndexBuffer {
+    priv buffer: Buffer
+    priv index_type: IndexType
+    priv count: u64
+}
+
+priv fn index_width(t: IndexType) -> u64 {
+    match t {
+        .UInt16 => 2
+        .UInt32 => 4
+    }
+}
+
+pub fn Device.new_index_buffer(d: Device, index_type: IndexType, count: u64) -> IndexBuffer needs { MetalSys } fails { MetalError } {
+    if count == 0 {
+        fail MetalError { kind: .ValidationFailed, detail: "index buffer needs at least one index" }
+    }
+    let width = index_width(index_type)
+    if count > (1 << 60) / width {
+        fail MetalError { kind: .ValidationFailed, detail: "index buffer size overflows" }
+    }
+    let buffer = d.new_buffer_with_mode(count * width, .Shared)?
+    IndexBuffer { buffer, index_type, count }
+}
+
+pub fn IndexBuffer.count(b: IndexBuffer) -> u64 {
+    b.count
+}
+
+pub fn IndexBuffer.index_type(b: IndexBuffer) -> IndexType {
+    b.index_type
+}
+
+priv fn check_index_range(start: u64, count: u64, len: u64) fails { MetalError } {
+    if start > len || count > len - start {
+        fail MetalError { kind: .OutOfBounds, detail: "index buffer slice out of bounds" }
+    }
+}
+
+pub fn IndexBuffer.write_u16(b: IndexBuffer, start: u64, values: [u16]) needs { MetalSys } fails { MetalError } {
+    if b.index_type != .UInt16 {
+        fail MetalError { kind: .ValidationFailed, detail: "index buffer is not UInt16" }
+    }
+    check_index_range(start, values.len(), b.count)?
+    let bytes = Vec.zeroed_u8(values.len() * 2)
+    let out = bytes.items.slice_mut(0, values.len() * 2)
+    for i in 0..values.len() {
+        let v = values[i]
+        out[i * 2] = (v & 255).to_u8()
+        out[i * 2 + 1] = ((v >> 8) & 255).to_u8()
+    }
+    b.buffer.write(start * 2, bytes.view_of())?
+}
+
+pub fn IndexBuffer.write_u32(b: IndexBuffer, start: u64, values: [u32]) needs { MetalSys } fails { MetalError } {
+    if b.index_type != .UInt32 {
+        fail MetalError { kind: .ValidationFailed, detail: "index buffer is not UInt32" }
+    }
+    check_index_range(start, values.len(), b.count)?
+    let bytes = Vec.zeroed_u8(values.len() * 4)
+    let out = bytes.items.slice_mut(0, values.len() * 4)
+    for i in 0..values.len() {
+        let v = values[i]
+        out[i * 4] = (v & 255).to_u8()
+        out[i * 4 + 1] = ((v >> 8) & 255).to_u8()
+        out[i * 4 + 2] = ((v >> 16) & 255).to_u8()
+        out[i * 4 + 3] = ((v >> 24) & 255).to_u8()
+    }
+    b.buffer.write(start * 4, bytes.view_of())?
+}
+
+pub fn IndexBuffer.release(move b: IndexBuffer) needs { MetalSys } {
+    let IndexBuffer { buffer, index_type, count } = move b
+    let _ = index_type
+    let _ = count
+    buffer.release()
+}
+
+pub fn ResidencySet.add_index_buffer(s: ResidencySet, b: IndexBuffer) needs { MetalSys } {
+    s.add_buffer(b.buffer)
+}
+
+pub fn IndexBuffer.residency_id(b: IndexBuffer) -> ResourceId {
+    b.buffer.residency_id()
+}

@@ -26,6 +26,18 @@ static void bm_set_error(int32_t code, NSString *msg) {
     g_last_err_msg[n] = '\0';
 }
 
+@interface BMFeedbackState : NSObject {
+@public
+    uint32_t has_result;
+    int32_t error_code;
+    double gpu_time_ms;
+    char error_msg[512];
+}
+@end
+
+@implementation BMFeedbackState
+@end
+
 static uint64_t bm_copy_bytes(const char *src, size_t src_len, uint8_t *out, uint64_t cap) {
     if (!out || cap == 0 || !src) {
         return (uint64_t)src_len;
@@ -168,6 +180,73 @@ void bm_command_queue_commit(bm_handle queue, bm_handle cmd_buf) {
     }
 }
 
+void bm_command_queue_commit_many(bm_handle queue, const uint64_t *handles, uint64_t count) {
+    @autoreleasepool {
+        bm_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandQueue> q = bm_borrow_obj(queue);
+            if (!q || !handles || count == 0 || count > BM_MAX_COMMIT_BATCH) {
+                bm_set_error(17, @"invalid command queue commit batch");
+                return;
+            }
+            __unsafe_unretained id<MTL4CommandBuffer> cbs[BM_MAX_COMMIT_BATCH];
+            for (uint64_t i = 0; i < count; i++) {
+                id<MTL4CommandBuffer> cb = bm_borrow_obj(handles[i]);
+                if (!cb) {
+                    bm_set_error(2, @"invalid command buffer in commit batch");
+                    return;
+                }
+                cbs[i] = cb;
+            }
+            [q commit:cbs count:(NSUInteger)count];
+            return;
+        }
+        bm_set_error(4, @"Metal 4 requires macOS 26.0+");
+    }
+}
+
+void bm_command_queue_commit_with_feedback(bm_handle queue, bm_handle cmd_buf, bm_handle feedback) {
+    @autoreleasepool {
+        bm_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandQueue> q = bm_borrow_obj(queue);
+            id<MTL4CommandBuffer> cb = bm_borrow_obj(cmd_buf);
+            BMFeedbackState *st = bm_borrow_obj(feedback);
+            if (!q || !cb || !st) {
+                bm_set_error(2, @"invalid handle in commit with feedback");
+                return;
+            }
+            @synchronized(st) {
+                st->has_result = 0;
+                st->error_code = 0;
+                st->gpu_time_ms = 0.0;
+                st->error_msg[0] = '\0';
+            }
+            MTL4CommitOptions *opts = [[MTL4CommitOptions alloc] init];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                @synchronized(st) {
+                    if (fb.error) {
+                        st->error_code = 18;
+                        const char *msg = fb.error.localizedDescription.UTF8String;
+                        strncpy(st->error_msg, msg ? msg : "GPU execution error", sizeof(st->error_msg) - 1);
+                        st->error_msg[sizeof(st->error_msg) - 1] = '\0';
+                    } else {
+                        st->error_code = 0;
+                        st->error_msg[0] = '\0';
+                    }
+                    double elapsed = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                    st->gpu_time_ms = elapsed > 0.0 ? elapsed : 0.0;
+                    st->has_result = 1;
+                }
+            }];
+            id<MTL4CommandBuffer> cbs[1] = {cb};
+            [q commit:cbs count:1 options:opts];
+            return;
+        }
+        bm_set_error(4, @"Metal 4 requires macOS 26.0+");
+    }
+}
+
 void bm_command_queue_signal_event(bm_handle queue, bm_handle event, uint64_t value) {
     @autoreleasepool {
         if (@available(macOS 26.0, *)) {
@@ -280,6 +359,72 @@ void bm_command_buffer_end(bm_handle cmd_buf) {
     }
 }
 
+void bm_command_buffer_set_label(bm_handle cmd_buf, const uint8_t *label, uint64_t len) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandBuffer> cb = bm_borrow_obj(cmd_buf);
+            if (cb) {
+                cb.label = bm_ns_string(label, len);
+            }
+        }
+    }
+}
+
+void bm_command_buffer_push_debug_group(bm_handle cmd_buf, const uint8_t *label, uint64_t len) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandBuffer> cb = bm_borrow_obj(cmd_buf);
+            if (cb) {
+                [cb pushDebugGroup:bm_ns_string(label, len)];
+            }
+        }
+    }
+}
+
+void bm_command_buffer_pop_debug_group(bm_handle cmd_buf) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandBuffer> cb = bm_borrow_obj(cmd_buf);
+            if (cb) {
+                [cb popDebugGroup];
+            }
+        }
+    }
+}
+
+void bm_command_encoder_set_label(bm_handle encoder, const uint8_t *label, uint64_t len) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                enc.label = bm_ns_string(label, len);
+            }
+        }
+    }
+}
+
+void bm_command_encoder_push_debug_group(bm_handle encoder, const uint8_t *label, uint64_t len) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                [enc pushDebugGroup:bm_ns_string(label, len)];
+            }
+        }
+    }
+}
+
+void bm_command_encoder_pop_debug_group(bm_handle encoder) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4CommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                [enc popDebugGroup];
+            }
+        }
+    }
+}
+
 bm_handle bm_residency_set_new(bm_handle device) {
     @autoreleasepool {
         bm_clear_error();
@@ -333,6 +478,38 @@ void bm_residency_set_commit(bm_handle set) {
             id<MTLResidencySet> rs = bm_borrow_obj(set);
             if (rs) {
                 [rs commit];
+            }
+        }
+    }
+}
+
+void bm_residency_set_add_many(bm_handle set, const uint64_t *handles, uint64_t count) {
+    @autoreleasepool {
+        if (@available(macOS 15.0, *)) {
+            id<MTLResidencySet> rs = bm_borrow_obj(set);
+            if (rs && handles) {
+                for (uint64_t i = 0; i < count; i++) {
+                    id<MTLAllocation> alloc = bm_borrow_obj(handles[i]);
+                    if (alloc) {
+                        [rs addAllocation:alloc];
+                    }
+                }
+            }
+        }
+    }
+}
+
+void bm_residency_set_remove_many(bm_handle set, const uint64_t *handles, uint64_t count) {
+    @autoreleasepool {
+        if (@available(macOS 15.0, *)) {
+            id<MTLResidencySet> rs = bm_borrow_obj(set);
+            if (rs && handles) {
+                for (uint64_t i = 0; i < count; i++) {
+                    id<MTLAllocation> alloc = bm_borrow_obj(handles[i]);
+                    if (alloc) {
+                        [rs removeAllocation:alloc];
+                    }
+                }
             }
         }
     }
@@ -561,8 +738,12 @@ bm_handle bm_texture_new(bm_handle device, uint32_t pixel_format, uint32_t textu
             bm_set_error(17, @"invalid texture mipmap level count");
             return 0;
         }
-        if (sample_count != 1u) {
+        if (sample_count != 1u && sample_count != 2u && sample_count != 4u && sample_count != 8u && sample_count != 16u) {
             bm_set_error(17, @"unsupported texture sample count");
+            return 0;
+        }
+        if (sample_count > 1u && (texture_type != 2u || depth != 1 || array_length != 1 || mip_levels != 1)) {
+            bm_set_error(17, @"multisample textures must be single-mip 2D with depth 1 and array length 1");
             return 0;
         }
         if (usage == 0u) {
@@ -598,7 +779,7 @@ bm_handle bm_texture_new(bm_handle device, uint32_t pixel_format, uint32_t textu
             return 0;
         }
         MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-        desc.textureType = (MTLTextureType)texture_type;
+        desc.textureType = sample_count > 1u ? MTLTextureType2DMultisample : (MTLTextureType)texture_type;
         desc.pixelFormat = (MTLPixelFormat)pixel_format;
         desc.width = (NSUInteger)width;
         desc.height = (NSUInteger)height;
@@ -868,6 +1049,62 @@ uint64_t bm_sampler_resource_id(bm_handle sampler) {
     }
 }
 
+bm_handle bm_feedback_new(void) {
+    @autoreleasepool {
+        bm_clear_error();
+        BMFeedbackState *st = [[BMFeedbackState alloc] init];
+        return bm_retain_obj(st);
+    }
+}
+
+double bm_feedback_gpu_time_ms(bm_handle feedback) {
+    @autoreleasepool {
+        BMFeedbackState *st = bm_borrow_obj(feedback);
+        if (!st) {
+            return 0.0;
+        }
+        @synchronized(st) {
+            return st->gpu_time_ms;
+        }
+    }
+}
+
+uint32_t bm_feedback_has_result(bm_handle feedback) {
+    @autoreleasepool {
+        BMFeedbackState *st = bm_borrow_obj(feedback);
+        if (!st) {
+            return 0;
+        }
+        @synchronized(st) {
+            return st->has_result;
+        }
+    }
+}
+
+int32_t bm_feedback_error_code(bm_handle feedback) {
+    @autoreleasepool {
+        BMFeedbackState *st = bm_borrow_obj(feedback);
+        if (!st) {
+            return 0;
+        }
+        @synchronized(st) {
+            return st->error_code;
+        }
+    }
+}
+
+uint64_t bm_feedback_error_copy(bm_handle feedback, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        BMFeedbackState *st = bm_borrow_obj(feedback);
+        if (!st) {
+            return 0;
+        }
+        @synchronized(st) {
+            return bm_copy_bytes(st->error_msg, strlen(st->error_msg), out, cap);
+        }
+    }
+}
+
 bm_handle bm_event_new(bm_handle device) {
     @autoreleasepool {
         bm_clear_error();
@@ -998,15 +1235,64 @@ bm_handle bm_compute_pipeline_new(bm_handle compiler, bm_handle library, const u
     }
 }
 
-bm_handle bm_render_pipeline_new(bm_handle compiler, bm_handle library, const uint8_t *vs_name, uint64_t vs_len, const uint8_t *fs_name, uint64_t fs_len, uint32_t pixel_format) {
+static void bm_apply_blend_mode(MTL4RenderPipelineColorAttachmentDescriptor *att, uint32_t blend_mode) API_AVAILABLE(macos(26.0));
+static void bm_apply_blend_mode(MTL4RenderPipelineColorAttachmentDescriptor *att, uint32_t blend_mode) {
+    if (blend_mode == 0u) {
+        att.blendingState = MTL4BlendStateDisabled;
+        return;
+    }
+    att.blendingState = MTL4BlendStateEnabled;
+    att.rgbBlendOperation = MTLBlendOperationAdd;
+    att.alphaBlendOperation = MTLBlendOperationAdd;
+    if (blend_mode == 1u) {
+        att.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    } else if (blend_mode == 2u) {
+        att.sourceRGBBlendFactor = MTLBlendFactorOne;
+        att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    } else {
+        att.sourceRGBBlendFactor = MTLBlendFactorOne;
+        att.destinationRGBBlendFactor = MTLBlendFactorOne;
+        att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        att.destinationAlphaBlendFactor = MTLBlendFactorOne;
+    }
+}
+
+static bm_handle bm_create_render_pipeline(bm_handle compiler, bm_handle library, const uint8_t *vs_name, uint64_t vs_len, const uint8_t *fs_name, uint64_t fs_len, const bm_render_pipeline_desc *desc) {
     @autoreleasepool {
         bm_clear_error();
         if (@available(macOS 26.0, *)) {
             id<MTL4Compiler> comp = bm_borrow_obj(compiler);
             id<MTLLibrary> lib = bm_borrow_obj(library);
-            if (!comp || !lib) {
-                bm_set_error(2, @"invalid compiler or library handle");
+            if (!comp || !lib || !desc) {
+                bm_set_error(2, @"invalid compiler, library or pipeline descriptor");
                 return 0;
+            }
+            if (desc->color_count == 0u || desc->color_count > BM_MAX_COLOR_ATTACHMENTS) {
+                bm_set_error(17, @"render pipeline needs 1..4 color attachments");
+                return 0;
+            }
+            if (desc->sample_count == 0u || desc->sample_count > 16u || (desc->sample_count & (desc->sample_count - 1u)) != 0u) {
+                bm_set_error(17, @"render pipeline sample count must be a power of two");
+                return 0;
+            }
+            if (desc->blend_mode > 3u) {
+                bm_set_error(17, @"invalid blend mode");
+                return 0;
+            }
+            if (desc->vertex_attr_count > BM_MAX_VERTEX_ATTRIBUTES) {
+                bm_set_error(17, @"too many vertex attributes");
+                return 0;
+            }
+            for (uint32_t i = 0; i < desc->vertex_attr_count; i++) {
+                if (desc->vertex_locations[i] > 30u) {
+                    bm_set_error(17, @"vertex attribute location must be <= 30");
+                    return 0;
+                }
             }
             MTL4LibraryFunctionDescriptor *vs_desc = [[MTL4LibraryFunctionDescriptor alloc] init];
             vs_desc.library = lib;
@@ -1017,12 +1303,24 @@ bm_handle bm_render_pipeline_new(bm_handle compiler, bm_handle library, const ui
             MTL4RenderPipelineDescriptor *pipe_desc = [[MTL4RenderPipelineDescriptor alloc] init];
             pipe_desc.vertexFunctionDescriptor = vs_desc;
             pipe_desc.fragmentFunctionDescriptor = fs_desc;
-            pipe_desc.colorAttachments[0].pixelFormat = (MTLPixelFormat)pixel_format;
-            pipe_desc.colorAttachments[0].blendingState = MTL4BlendStateEnabled;
-            pipe_desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-            pipe_desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            pipe_desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-            pipe_desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            pipe_desc.rasterSampleCount = (NSUInteger)desc->sample_count;
+            for (uint32_t i = 0; i < desc->color_count; i++) {
+                pipe_desc.colorAttachments[i].pixelFormat = (MTLPixelFormat)desc->color_formats[i];
+                bm_apply_blend_mode(pipe_desc.colorAttachments[i], desc->blend_mode);
+            }
+            if (desc->vertex_attr_count > 0u) {
+                MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+                for (uint32_t i = 0; i < desc->vertex_attr_count; i++) {
+                    NSUInteger loc = (NSUInteger)desc->vertex_locations[i];
+                    vd.attributes[loc].format = (MTLVertexFormat)desc->vertex_formats[i];
+                    vd.attributes[loc].offset = (NSUInteger)desc->vertex_offsets[i];
+                    vd.attributes[loc].bufferIndex = 0;
+                }
+                vd.layouts[0].stride = (NSUInteger)desc->vertex_stride;
+                vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+                vd.layouts[0].stepRate = 1;
+                pipe_desc.vertexDescriptor = vd;
+            }
             NSError *err = nil;
             id<MTLRenderPipelineState> pso = [comp newRenderPipelineStateWithDescriptor:pipe_desc compilerTaskOptions:nil error:&err];
             if (!pso) {
@@ -1033,6 +1331,44 @@ bm_handle bm_render_pipeline_new(bm_handle compiler, bm_handle library, const ui
         }
         bm_set_error(4, @"Metal 4 requires macOS 26.0+");
         return 0;
+    }
+}
+
+bm_handle bm_render_pipeline_new(bm_handle compiler, bm_handle library, const uint8_t *vs_name, uint64_t vs_len, const uint8_t *fs_name, uint64_t fs_len, uint32_t pixel_format) {
+    bm_render_pipeline_desc desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.color_formats[0] = pixel_format;
+    desc.color_count = 1u;
+    desc.sample_count = 1u;
+    desc.blend_mode = 1u;
+    return bm_create_render_pipeline(compiler, library, vs_name, vs_len, fs_name, fs_len, &desc);
+}
+
+bm_handle bm_render_pipeline_new_desc(bm_handle compiler, bm_handle library, const uint8_t *vs_name, uint64_t vs_len, const uint8_t *fs_name, uint64_t fs_len, const bm_render_pipeline_desc *desc) {
+    return bm_create_render_pipeline(compiler, library, vs_name, vs_len, fs_name, fs_len, desc);
+}
+
+bm_handle bm_depth_stencil_new(bm_handle device, uint32_t compare_func, uint32_t depth_write) {
+    @autoreleasepool {
+        bm_clear_error();
+        id<MTLDevice> dev = bm_borrow_obj(device);
+        if (!dev) {
+            bm_set_error(2, @"invalid device handle");
+            return 0;
+        }
+        if (compare_func > 7u || depth_write > 1u) {
+            bm_set_error(17, @"invalid depth stencil descriptor");
+            return 0;
+        }
+        MTLDepthStencilDescriptor *desc = [[MTLDepthStencilDescriptor alloc] init];
+        desc.depthCompareFunction = (MTLCompareFunction)compare_func;
+        desc.depthWriteEnabled = depth_write != 0u;
+        id<MTLDepthStencilState> state = [dev newDepthStencilStateWithDescriptor:desc];
+        if (!state) {
+            bm_set_error(21, @"failed to create MTLDepthStencilState");
+            return 0;
+        }
+        return bm_retain_obj(state);
     }
 }
 
@@ -1086,6 +1422,68 @@ void bm_compute_encoder_dispatch_threads(bm_handle encoder, uint64_t gx, uint64_
     }
 }
 
+void bm_compute_encoder_copy_buffer(bm_handle encoder, bm_handle src, uint64_t src_offset, bm_handle dst, uint64_t dst_offset, uint64_t size) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bm_borrow_obj(encoder);
+            id<MTLBuffer> sb = bm_borrow_obj(src);
+            id<MTLBuffer> db = bm_borrow_obj(dst);
+            if (enc && sb && db) {
+                [enc copyFromBuffer:sb sourceOffset:(NSUInteger)src_offset toBuffer:db destinationOffset:(NSUInteger)dst_offset size:(NSUInteger)size];
+            }
+        }
+    }
+}
+
+void bm_compute_encoder_copy_buffer_to_texture(bm_handle encoder, bm_handle buffer, uint64_t buffer_offset, uint64_t bytes_per_row, uint64_t bytes_per_image, uint64_t width, uint64_t height, uint64_t depth, bm_handle texture, uint64_t slice, uint64_t level, uint64_t origin_x, uint64_t origin_y, uint64_t origin_z) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bm_borrow_obj(encoder);
+            id<MTLBuffer> buf = bm_borrow_obj(buffer);
+            id<MTLTexture> tex = bm_borrow_obj(texture);
+            if (enc && buf && tex) {
+                MTLSize source_size = MTLSizeMake((NSUInteger)width, (NSUInteger)height, (NSUInteger)depth);
+                MTLOrigin origin = MTLOriginMake((NSUInteger)origin_x, (NSUInteger)origin_y, (NSUInteger)origin_z);
+                [enc copyFromBuffer:buf
+                       sourceOffset:(NSUInteger)buffer_offset
+                  sourceBytesPerRow:(NSUInteger)bytes_per_row
+                sourceBytesPerImage:(NSUInteger)bytes_per_image
+                         sourceSize:source_size
+                          toTexture:tex
+                   destinationSlice:(NSUInteger)slice
+                   destinationLevel:(NSUInteger)level
+                  destinationOrigin:origin];
+            }
+        }
+    }
+}
+
+void bm_compute_encoder_copy_texture(bm_handle encoder, bm_handle src, bm_handle dst) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bm_borrow_obj(encoder);
+            id<MTLTexture> s = bm_borrow_obj(src);
+            id<MTLTexture> d = bm_borrow_obj(dst);
+            if (enc && s && d) {
+                [enc copyFromTexture:s toTexture:d];
+            }
+        }
+    }
+}
+
+void bm_compute_encoder_barrier(bm_handle encoder, uint64_t after_stages, uint64_t before_stages, uint64_t visibility_options) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                [enc barrierAfterEncoderStages:(MTLStages)after_stages
+                           beforeEncoderStages:(MTLStages)before_stages
+                             visibilityOptions:(MTL4VisibilityOptions)visibility_options];
+            }
+        }
+    }
+}
+
 void bm_compute_encoder_end(bm_handle encoder) {
     @autoreleasepool {
         if (@available(macOS 26.0, *)) {
@@ -1099,23 +1497,67 @@ void bm_compute_encoder_end(bm_handle encoder) {
 
 bm_handle bm_render_encoder_begin(bm_handle cmd_buf, const bm_render_pass_desc *desc) {
     @autoreleasepool {
+        bm_clear_error();
         if (@available(macOS 26.0, *)) {
             id<MTL4CommandBuffer> cb = bm_borrow_obj(cmd_buf);
             if (!cb || !desc) {
+                bm_set_error(2, @"invalid command buffer or render pass descriptor");
                 return 0;
             }
-            id<MTLTexture> tex = bm_borrow_obj(desc->target_texture);
-            if (!tex) {
+            if (desc->color_count == 0u || desc->color_count > BM_MAX_COLOR_ATTACHMENTS) {
+                bm_set_error(17, @"render pass needs 1..4 color attachments");
                 return 0;
             }
             MTL4RenderPassDescriptor *rp = [[MTL4RenderPassDescriptor alloc] init];
-            rp.colorAttachments[0].texture = tex;
-            rp.colorAttachments[0].loadAction = (MTLLoadAction)desc->load_action;
-            rp.colorAttachments[0].storeAction = (MTLStoreAction)desc->store_action;
-            rp.colorAttachments[0].clearColor = MTLClearColorMake(desc->clear.r, desc->clear.g, desc->clear.b, desc->clear.a);
+            for (uint32_t i = 0; i < desc->color_count; i++) {
+                id<MTLTexture> tex = bm_borrow_obj(desc->color_textures[i]);
+                if (!tex) {
+                    bm_set_error(2, @"invalid color attachment texture");
+                    return 0;
+                }
+                rp.colorAttachments[i].texture = tex;
+                rp.colorAttachments[i].loadAction = (MTLLoadAction)desc->color_loads[i];
+                rp.colorAttachments[i].storeAction = (MTLStoreAction)desc->color_stores[i];
+                rp.colorAttachments[i].clearColor = MTLClearColorMake(desc->clear_r[i], desc->clear_g[i], desc->clear_b[i], desc->clear_a[i]);
+                if (desc->resolve_textures[i] != 0u) {
+                    id<MTLTexture> rtex = bm_borrow_obj(desc->resolve_textures[i]);
+                    if (!rtex) {
+                        bm_set_error(2, @"invalid resolve attachment texture");
+                        return 0;
+                    }
+                    rp.colorAttachments[i].resolveTexture = rtex;
+                }
+            }
+            if (desc->depth_texture != 0u) {
+                id<MTLTexture> dtex = bm_borrow_obj(desc->depth_texture);
+                if (!dtex) {
+                    bm_set_error(2, @"invalid depth attachment texture");
+                    return 0;
+                }
+                rp.depthAttachment.texture = dtex;
+                rp.depthAttachment.loadAction = (MTLLoadAction)desc->depth_load;
+                rp.depthAttachment.storeAction = (MTLStoreAction)desc->depth_store;
+                rp.depthAttachment.clearDepth = desc->clear_depth;
+            }
+            if (desc->stencil_texture != 0u) {
+                id<MTLTexture> stex = bm_borrow_obj(desc->stencil_texture);
+                if (!stex) {
+                    bm_set_error(2, @"invalid stencil attachment texture");
+                    return 0;
+                }
+                rp.stencilAttachment.texture = stex;
+                rp.stencilAttachment.loadAction = (MTLLoadAction)desc->stencil_load;
+                rp.stencilAttachment.storeAction = (MTLStoreAction)desc->stencil_store;
+                rp.stencilAttachment.clearStencil = desc->clear_stencil;
+            }
             id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            if (!enc) {
+                bm_set_error(6, @"failed to create render command encoder");
+                return 0;
+            }
             return bm_retain_obj(enc);
         }
+        bm_set_error(4, @"Metal 4 requires macOS 26.0+");
         return 0;
     }
 }
@@ -1177,6 +1619,68 @@ void bm_render_encoder_draw(bm_handle encoder, uint32_t primitive_type, uint64_t
                         vertexStart:(NSUInteger)vertex_start
                         vertexCount:(NSUInteger)vertex_count
                       instanceCount:(NSUInteger)instance_count];
+            }
+        }
+    }
+}
+
+void bm_render_encoder_draw_indexed(bm_handle encoder, uint32_t primitive_type, uint64_t index_count, uint32_t index_type, uint64_t index_buffer_address, uint64_t index_buffer_length, uint64_t instance_count) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                [enc drawIndexedPrimitives:(MTLPrimitiveType)primitive_type
+                                indexCount:(NSUInteger)index_count
+                                 indexType:(MTLIndexType)index_type
+                               indexBuffer:(MTLGPUAddress)index_buffer_address
+                         indexBufferLength:(NSUInteger)index_buffer_length
+                             instanceCount:(NSUInteger)instance_count];
+            }
+        }
+    }
+}
+
+void bm_render_encoder_set_depth_stencil_state(bm_handle encoder, bm_handle state) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc = bm_borrow_obj(encoder);
+            id<MTLDepthStencilState> st = bm_borrow_obj(state);
+            if (enc && st) {
+                [enc setDepthStencilState:st];
+            }
+        }
+    }
+}
+
+void bm_render_encoder_set_scissor(bm_handle encoder, uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc) {
+                MTLScissorRect rect = {(NSUInteger)x, (NSUInteger)y, (NSUInteger)width, (NSUInteger)height};
+                [enc setScissorRect:rect];
+            }
+        }
+    }
+}
+
+void bm_render_encoder_set_cull_mode(bm_handle encoder, uint32_t mode) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc && mode <= 2u) {
+                [enc setCullMode:(MTLCullMode)mode];
+            }
+        }
+    }
+}
+
+void bm_render_encoder_set_front_facing(bm_handle encoder, uint32_t winding) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc = bm_borrow_obj(encoder);
+            if (enc && winding <= 1u) {
+                [enc setFrontFacingWinding:(MTLWinding)winding];
             }
         }
     }

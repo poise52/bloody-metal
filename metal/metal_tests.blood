@@ -470,3 +470,530 @@ test "GpuBuffer slice IO and bounds errors" {
         assert oob
     }
 }
+
+priv fn read_pixels(tex: Texture, w: u64, h: u64) -> Vec<u8> needs { MetalSys } fails { MetalError } {
+    let bpr = w * 4
+    let pixels = Vec.filled<u8>(bpr * h, 0)
+    tex.read_rgba(mut pixels.items.slice_mut(0, bpr * h), bpr)?
+    pixels
+}
+
+priv fn px(pixels: [u8], w: u64, x: u64, y: u64) -> u64 {
+    let i = (y * w + x) * 4
+    (pixels[i].to_u32() | (pixels[i + 1].to_u32() << 8) | (pixels[i + 2].to_u32() << 16) | (pixels[i + 3].to_u32() << 24)).to_u64()
+}
+
+test "indexed quad with vertex descriptor, u16 and u32 indices" {
+    provide { MetalSys } {
+        let w: u64 = 8
+        let h: u64 = 8
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct VIn {
+    float2 pos [[attribute(0)]];
+    float4 color [[attribute(1)]];
+};
+struct VOut {
+    float4 pos [[position]];
+    float4 color;
+};
+vertex VOut vs_quad(VIn in [[stage_in]]) {
+    VOut o;
+    o.pos = float4(in.pos, 0.0, 1.0);
+    o.color = in.color;
+    return o;
+}
+fragment float4 fs_quad(VOut in [[stage_in]]) {
+    return in.color;
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(1, 0, 0)?
+        defer tbl.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pdesc = RenderPipelineDesc.simple(.Rgba8Unorm)
+            .blend(.None)
+            .vertex_stride(24)
+            .vertex_attr(0, .Float2, 0)
+            .vertex_attr(1, .Float4, 8)
+        let pso = comp.new_render_pipeline_desc(lib, "vs_quad", "fs_quad", pdesc)?
+        defer pso.release()
+
+        let verts = dev.new_gpu_buffer<f32>(24)?
+        defer verts.release()
+        let vdata: [f32; 24] = [
+            -1.0, -1.0, 1.0, 0.0, 0.0, 1.0,
+            1.0, -1.0, 0.0, 1.0, 0.0, 1.0,
+            1.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+            -1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+        ]
+        verts.write_slice(0, vdata)?
+
+        let ib16 = dev.new_index_buffer(.UInt16, 6)?
+        defer ib16.release()
+        let idx16: [u16; 6] = [0, 1, 2, 0, 2, 3]
+        ib16.write_u16(0, idx16)?
+
+        let ib32 = dev.new_index_buffer(.UInt32, 6)?
+        defer ib32.release()
+        let idx32: [u32; 6] = [0, 1, 2, 0, 2, 3]
+        ib32.write_u32(0, idx32)?
+
+        let rt16 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt16.release()
+        let rt32 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt32.release()
+
+        rs.add_many([verts.residency_id(), ib16.residency_id(), ib32.residency_id(), rt16.residency_id(), rt32.residency_id()])
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        tbl.set_gpu_buffer(verts, 0)
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+        ring.begin()?
+        let enc16 = ring.begin_render(rt16.view(), .Clear, .Store, clear)?
+        enc16.set_pipeline(pso)
+        enc16.set_viewport(vp)
+        enc16.set_vertex_arg_table(tbl)
+        enc16.set_scissor(0, 0, w, h)
+        enc16.set_cull_mode(.Back)
+        enc16.set_front_facing(.CounterClockwise)
+        enc16.draw_indexed(.Triangle, ib16, 6, 1)
+        enc16.end()
+
+        let enc32 = ring.begin_render(rt32.view(), .Clear, .Store, clear)?
+        enc32.set_pipeline(pso)
+        enc32.set_viewport(vp)
+        enc32.set_vertex_arg_table(tbl)
+        enc32.set_scissor(0, 0, w / 2, h)
+        enc32.draw_indexed(.Triangle, ib32, 6, 2)
+        enc32.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let p16 = read_pixels(rt16, w, h)?
+        let tl = (0 * w + 0) * 4
+        let tr = (0 * w + (w - 1)) * 4
+        let bl = ((h - 1) * w + 0) * 4
+        let br = ((h - 1) * w + (w - 1)) * 4
+        assert p16[tl] > 180 && p16[tl + 1] > 180 && p16[tl + 2] > 180 && p16[tl + 3] == 255
+        assert p16[tr] < 80 && p16[tr + 1] < 80 && p16[tr + 2] > 180 && p16[tr + 3] == 255
+        assert p16[bl] > 180 && p16[bl + 1] < 80 && p16[bl + 2] < 80 && p16[bl + 3] == 255
+        assert p16[br] < 80 && p16[br + 1] > 180 && p16[br + 2] < 80 && p16[br + 3] == 255
+
+        let p32 = read_pixels(rt32, w, h)?
+        let left = (h / 2) * w * 4 + (w / 4) * 4
+        let right = (h / 2) * w * 4 + ((w * 3) / 4) * 4
+        assert (p32[left] | p32[left + 1] | p32[left + 2]) > 0
+        assert p32[right] == 0 && p32[right + 1] == 0 && p32[right + 2] == 0 && p32[right + 3] == 255
+
+        queue.remove_residency_set(rs)
+        rs.remove_many([verts.residency_id(), ib16.residency_id(), ib32.residency_id(), rt16.residency_id(), rt32.residency_id()])
+    }
+}
+
+test "depth test keeps near fragments regardless of draw order" {
+    provide { MetalSys } {
+        let w: u64 = 16
+        let h: u64 = 16
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct VOut { float4 pos [[position]]; float4 color; };
+vertex VOut vs_depth(uint vid [[vertex_id]], constant float4 *verts [[buffer(0)]]) {
+    VOut o;
+    o.pos = verts[vid];
+    o.color = vid < 6u ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0, 1.0, 0.0, 1.0);
+    return o;
+}
+fragment float4 fs_depth(VOut in [[stage_in]]) { return in.color; }
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(1, 0, 0)?
+        defer tbl.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pdesc = RenderPipelineDesc.simple(.Rgba8Unorm).blend(.None).depth(.Depth32Float)
+        let pso = comp.new_render_pipeline_desc(lib, "vs_depth", "fs_depth", pdesc)?
+        defer pso.release()
+        let ds = dev.new_depth_stencil_state(DepthStencilDesc.depth(.Less, true))?
+        defer ds.release()
+
+        let verts = dev.new_gpu_buffer<f32>(36)?
+        defer verts.release()
+        let vdata: [f32; 36] = [
+            -1.0, -1.0, 0.7, 1.0, 1.0, -1.0, 0.7, 1.0, 1.0, 1.0, 0.7, 1.0,
+            -1.0, -1.0, 0.7, 1.0, 1.0, 1.0, 0.7, 1.0, -1.0, 1.0, 0.7, 1.0,
+            -0.6, -0.6, 0.2, 1.0, 0.6, -0.6, 0.2, 1.0, 0.0, 0.6, 0.2, 1.0,
+        ]
+        verts.write_slice(0, vdata)?
+
+        let rt1 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt1.release()
+        let rt2 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt2.release()
+        let dt1 = dev.new_texture(tex_desc(.Depth32Float, .Type2D, w, h, 1, 1, 1, .Private, USAGE_RENDER_TARGET))?
+        defer dt1.release()
+        let dt2 = dev.new_texture(tex_desc(.Depth32Float, .Type2D, w, h, 1, 1, 1, .Private, USAGE_RENDER_TARGET))?
+        defer dt2.release()
+
+        rs.add_many([verts.residency_id(), rt1.residency_id(), rt2.residency_id(), dt1.residency_id(), dt2.residency_id()])
+        rs.commit()
+        queue.add_residency_set(rs)
+        tbl.set_gpu_buffer(verts, 0)
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+        ring.begin()?
+        let pass1 = RenderPassDesc.empty()
+            .add_color(rt1.view(), .Clear, .Store, clear)
+            .with_depth(dt1.view(), .Clear, .DontCare, 1.0)
+        let e1 = ring.begin_render_desc(pass1)?
+        e1.set_pipeline(pso)
+        e1.set_viewport(vp)
+        e1.set_vertex_arg_table(tbl)
+        e1.set_depth_stencil_state(ds)
+        e1.draw(.Triangle, 0, 6, 1)
+        e1.draw(.Triangle, 6, 3, 1)
+        e1.end()
+
+        let pass2 = RenderPassDesc.empty()
+            .add_color(rt2.view(), .Clear, .Store, clear)
+            .with_depth(dt2.view(), .Clear, .DontCare, 1.0)
+        let e2 = ring.begin_render_desc(pass2)?
+        e2.set_pipeline(pso)
+        e2.set_viewport(vp)
+        e2.set_vertex_arg_table(tbl)
+        e2.set_depth_stencil_state(ds)
+        e2.draw(.Triangle, 6, 3, 1)
+        e2.draw(.Triangle, 0, 6, 1)
+        e2.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let p1 = read_pixels(rt1, w, h)?
+        let p2 = read_pixels(rt2, w, h)?
+        let c1 = ((h / 2) * w + (w / 2)) * 4
+        let c2 = ((h / 2) * w + (w / 2)) * 4
+        let corner = 0
+        assert p1[c1] < 20 && p1[c1 + 1] > 200 && p1[c1 + 2] < 20 && p1[c1 + 3] == 255
+        assert p2[c2] < 20 && p2[c2 + 1] > 200 && p2[c2 + 2] < 20 && p2[c2 + 3] == 255
+        assert p1[corner] > 200 && p1[corner + 1] < 20 && p1[corner + 2] < 20
+        assert p2[corner] > 200 && p2[corner + 1] < 20 && p2[corner + 2] < 20
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+priv fn build_copy_cb(dev: Device, alloc: CommandAllocator, src: Buffer, dst: Buffer, len: u64) -> CommandBuffer needs { MetalSys } fails { MetalError } {
+    let cb = dev.new_command_buffer()?
+    cb.begin(alloc)
+    let enc = try {
+        cb.begin_compute()?
+    } catch {
+        err => {
+            cb.release()
+            fail err
+        }
+    }
+    enc.copy_buffer(src, 0, dst, 0, len)
+    enc.end()
+    cb.end()
+    cb
+}
+
+priv fn build_copy_batch(dev: Device, alloc1: CommandAllocator, alloc2: CommandAllocator, b1: Buffer, b2: Buffer, b3: Buffer, b4: Buffer) -> Vec<CommandBuffer> needs { MetalSys } fails { MetalError } {
+    let cb1 = build_copy_cb(dev, alloc1, b1, b2, 8)?
+    let cb2 = try {
+        build_copy_cb(dev, alloc2, b3, b4, 8)?
+    } catch {
+        err => {
+            cb1.release()
+            fail err
+        }
+    }
+    let batch = Vec.with_capacity<CommandBuffer>(2)
+    batch.push(cb1)
+    batch.push(cb2)
+    batch
+}
+
+test "compute copy buffer, buffer to texture, texture copy, barrier and commit_many" {
+    provide { MetalSys } {
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void noop(device float *out [[buffer(0)]], uint gid [[thread_position_in_grid]]) { out[gid] = out[gid]; }
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+
+        let src = dev.new_buffer(16)?
+        defer src.release()
+        let mid = dev.new_buffer(16)?
+        defer mid.release()
+        let dst = dev.new_buffer(16)?
+        defer dst.release()
+        let data = Vec.filled<u8>(16, 0)
+        for i in 0..16 { data.items[i] = (i * 7 + 3).to_u8() }
+        src.write(0, data.view_of())?
+
+        let tex_w: u64 = 4
+        let tex_h: u64 = 4
+        let row_stride: u64 = 256
+        let img_bytes = row_stride * tex_h
+        let img = Vec.filled<u8>(img_bytes, 0)
+        for y in 0..tex_h {
+            for x in 0..tex_w {
+                let o = y * row_stride + x * 4
+                img.items[o] = (x * 40 + 10).to_u8()
+                img.items[o + 1] = (y * 60 + 20).to_u8()
+                img.items[o + 2] = 100
+                img.items[o + 3] = 255
+            }
+        }
+        let src_tex_buf = dev.new_buffer(img_bytes)?
+        defer src_tex_buf.release()
+        src_tex_buf.write(0, img.view_of())?
+        let tex1 = dev.new_texture_2d(.Rgba8Unorm, tex_w, tex_h, USAGE_SHADER_READ)?
+        defer tex1.release()
+        let tex2 = dev.new_texture_2d(.Rgba8Unorm, tex_w, tex_h, USAGE_SHADER_READ)?
+        defer tex2.release()
+
+        rs.add_many([src.residency_id(), mid.residency_id(), dst.residency_id(), src_tex_buf.residency_id(), tex1.residency_id(), tex2.residency_id()])
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        ring.begin()?
+        let enc = ring.begin_compute()?
+        enc.copy_buffer(src, 0, mid, 0, 16)
+        enc.barrier(STAGE_BLIT, STAGE_BLIT, VISIBILITY_DEVICE)
+        enc.copy_buffer(mid, 0, dst, 0, 16)
+        enc.copy_buffer_to_texture(src_tex_buf, 0, row_stride, img_bytes, tex_w, tex_h, 1, tex1, 0, 0, 0, 0, 0)
+        enc.barrier(STAGE_BLIT, STAGE_BLIT, VISIBILITY_DEVICE)
+        enc.copy_texture(tex1, tex2)
+        enc.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let got = Vec.filled<u8>(16, 0)
+        dst.read(0, mut got.items.slice_mut(0, 16))?
+        for i in 0..16 { assert got[i] == data.items[i] }
+        let pix = read_pixels(tex2, tex_w, tex_h)?
+        for y in 0..tex_h {
+            for x in 0..tex_w {
+                let o = (y * tex_w + x) * 4
+                assert pix[o] == (x * 40 + 10).to_u8()
+                assert pix[o + 1] == (y * 60 + 20).to_u8()
+                assert pix[o + 2] == 100
+                assert pix[o + 3] == 255
+            }
+        }
+
+        let b1 = dev.new_buffer(8)?
+        defer b1.release()
+        let b2 = dev.new_buffer(8)?
+        defer b2.release()
+        let b3 = dev.new_buffer(8)?
+        defer b3.release()
+        let b4 = dev.new_buffer(8)?
+        defer b4.release()
+        let eight_a: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+        let eight_b: [u8; 8] = [9, 10, 11, 12, 13, 14, 15, 16]
+        b1.write(0, eight_a)?
+        b3.write(0, eight_b)?
+        let batch_rs = dev.new_residency_set()?
+        defer batch_rs.release()
+        batch_rs.add_many([b1.residency_id(), b2.residency_id(), b3.residency_id(), b4.residency_id()])
+        batch_rs.commit()
+        queue.add_residency_set(batch_rs)
+
+        let alloc1 = dev.new_command_allocator()?
+        defer alloc1.release()
+        let alloc2 = dev.new_command_allocator()?
+        defer alloc2.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let batch = build_copy_batch(dev, alloc1, alloc2, b1, b2, b3, b4)?
+        assert queue.commit_many(move batch)
+        queue.signal_event(ev, 1)
+        assert ev.wait(1, 5000)
+
+        let got2 = Vec.filled<u8>(8, 0)
+        b2.read(0, mut got2.items.slice_mut(0, 8))?
+        for i in 0..8 { assert got2[i] == eight_a[i] }
+        let got4 = Vec.filled<u8>(8, 0)
+        b4.read(0, mut got4.items.slice_mut(0, 8))?
+        for i in 0..8 { assert got4[i] == eight_b[i] }
+
+        queue.remove_residency_set(batch_rs)
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "render pipeline desc supports blend modes, MRT and MSAA" {
+    provide { MetalSys } {
+        let w: u64 = 16
+        let h: u64 = 16
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct FOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };
+vertex float4 vs_full(uint vid [[vertex_id]]) {
+    float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    return float4(pos[vid], 0.0, 1.0);
+}
+fragment FOut fs_mrt() {
+    FOut o;
+    o.c0 = float4(1.0, 0.0, 0.0, 1.0);
+    o.c1 = float4(0.0, 1.0, 0.0, 1.0);
+    return o;
+}
+fragment FOut fs_blend() {
+    FOut o;
+    o.c0 = float4(1.0, 0.0, 0.0, 0.5);
+    o.c1 = float4(0.0, 1.0, 0.0, 1.0);
+    return o;
+}
+fragment float4 fs_solid() {
+    return float4(1.0, 0.0, 0.0, 1.0);
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+
+        let none_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_mrt", RenderPipelineDesc.simple(.Rgba8Unorm).color(1, .Rgba8Unorm).blend(.None))?
+        defer none_pso.release()
+        let alpha_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_blend", RenderPipelineDesc.simple(.Rgba8Unorm).color(1, .Rgba8Unorm).blend(.Alpha))?
+        defer alpha_pso.release()
+        let premul_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_mrt", RenderPipelineDesc.simple(.Rgba8Unorm).color(1, .Rgba8Unorm).blend(.Premultiplied))?
+        defer premul_pso.release()
+        let add_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_mrt", RenderPipelineDesc.simple(.Rgba8Unorm).color(1, .Rgba8Unorm).blend(.Additive))?
+        defer add_pso.release()
+        let bad_pso = try {
+            let p = comp.new_render_pipeline_desc(lib, "vs_full", "fs_mrt", RenderPipelineDesc.simple(.Rgba8Unorm).sample_count(3))?
+            p.release()
+            false
+        } catch { err => err.kind == .ValidationFailed }
+        assert bad_pso
+
+        let rt0 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt0.release()
+        let rt1 = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer rt1.release()
+        let rs_all = dev.new_texture(tex_desc(.Rgba8Unorm, .Type2D, w, h, 1, 1, 1, .Shared, USAGE_RENDER_TARGET | USAGE_SHADER_READ))?
+        defer rs_all.release()
+        let msaa = dev.new_texture(tex_desc(.Rgba8Unorm, .Type2D, w, h, 1, 1, 1, .Private, USAGE_RENDER_TARGET))?
+        defer msaa.release()
+        let bad_tex = try {
+            let t = dev.new_texture(TextureDesc { format: .Rgba8Unorm, texture_type: .Type2D, width: 4, height: 4, depth: 1, array_length: 1, mip_levels: 1, sample_count: 3, storage: .Private, usage: USAGE_RENDER_TARGET })?
+            t.release()
+            false
+        } catch { err => err.kind == .ValidationFailed }
+        assert bad_tex
+
+        rs.add_many([rt0.residency_id(), rt1.residency_id(), rs_all.residency_id(), msaa.residency_id()])
+        rs.commit()
+        queue.add_residency_set(rs)
+        let mrt_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_mrt", RenderPipelineDesc.simple(.Rgba8Unorm).color(1, .Rgba8Unorm).blend(.None))?
+        defer mrt_pso.release()
+        let msaa_pso = comp.new_render_pipeline_desc(lib, "vs_full", "fs_solid", RenderPipelineDesc.simple(.Rgba8Unorm).sample_count(4).blend(.None))?
+        defer msaa_pso.release()
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
+        let center = (h / 2) * w * 4 + (w / 2) * 4
+
+        ring.begin()?
+        let mrt_pass = RenderPassDesc.empty()
+            .add_color(rt0.view(), .Clear, .Store, clear)
+            .add_color(rt1.view(), .Clear, .Store, clear)
+        let me = ring.begin_render_desc(mrt_pass)?
+        me.set_pipeline(mrt_pso)
+        me.set_viewport(vp)
+        me.draw(.Triangle, 0, 3, 1)
+        me.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        let p0 = read_pixels(rt0, w, h)?
+        assert p0[center] == 255 && p0[center + 1] == 0 && p0[center + 2] == 0 && p0[center + 3] == 255
+        let p1 = read_pixels(rt1, w, h)?
+        assert p1[center] == 0 && p1[center + 1] == 255 && p1[center + 2] == 0 && p1[center + 3] == 255
+
+        ring.begin()?
+        let blend_pass = RenderPassDesc.empty()
+            .add_color(rt0.view(), .Clear, .Store, clear)
+            .add_color(rt1.view(), .Clear, .Store, clear)
+        let be = ring.begin_render_desc(blend_pass)?
+        be.set_pipeline(alpha_pso)
+        be.set_viewport(vp)
+        be.draw(.Triangle, 0, 3, 1)
+        be.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        let b0 = read_pixels(rt0, w, h)?
+        assert b0[center] >= 126 && b0[center] <= 128
+        assert b0[center + 1] == 0
+        assert b0[center + 2] >= 126 && b0[center + 2] <= 128
+        assert b0[center + 3] == 255
+        let b1 = read_pixels(rt1, w, h)?
+        assert b1[center + 1] == 255
+
+        ring.begin()?
+        let msaa_pass = RenderPassDesc.empty()
+            .add_color(msaa.view(), .Clear, .StoreAndMultisampleResolve, clear)
+            .with_resolve(0, rs_all.view())
+        let ae = ring.begin_render_desc(msaa_pass)?
+        ae.set_pipeline(msaa_pso)
+        ae.set_viewport(vp)
+        ae.draw(.Triangle, 0, 3, 1)
+        ae.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        let resolved = read_pixels(rs_all, w, h)?
+        assert resolved[center] == 255 && resolved[center + 1] == 0 && resolved[center + 2] == 0 && resolved[center + 3] == 255
+
+        queue.remove_residency_set(rs)
+    }
+}

@@ -162,6 +162,326 @@ pub fn TextureDesc.tex2d_mips(format: PixelFormat, width: u64, height: u64, mip_
 }
 
 @derive(Copy, Eq)
+pub enum BlendMode {
+    None
+    Alpha
+    Premultiplied
+    Additive
+}
+
+pub fn BlendMode.to_raw(m: BlendMode) -> u32 {
+    match m {
+        .None => 0
+        .Alpha => 1
+        .Premultiplied => 2
+        .Additive => 3
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CompareFunction {
+    Never
+    Less
+    Equal
+    LessEqual
+    Greater
+    NotEqual
+    GreaterEqual
+    Always
+}
+
+pub fn CompareFunction.to_raw(f: CompareFunction) -> u32 {
+    match f {
+        .Never => 0
+        .Less => 1
+        .Equal => 2
+        .LessEqual => 3
+        .Greater => 4
+        .NotEqual => 5
+        .GreaterEqual => 6
+        .Always => 7
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CullMode {
+    None
+    Front
+    Back
+}
+
+pub fn CullMode.to_raw(m: CullMode) -> u32 {
+    match m {
+        .None => 0
+        .Front => 1
+        .Back => 2
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Winding {
+    Clockwise
+    CounterClockwise
+}
+
+pub fn Winding.to_raw(w: Winding) -> u32 {
+    match w {
+        .Clockwise => 0
+        .CounterClockwise => 1
+    }
+}
+
+@derive(Copy, Eq)
+pub enum IndexType {
+    UInt16
+    UInt32
+}
+
+pub fn IndexType.to_raw(t: IndexType) -> u32 {
+    match t {
+        .UInt16 => 0
+        .UInt32 => 1
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VertexFormat {
+    Float
+    Float2
+    Float3
+    Float4
+    Half2
+    Half4
+    UChar4
+    UChar4Normalized
+    UShort2
+    UShort4
+}
+
+pub fn VertexFormat.to_raw(f: VertexFormat) -> u32 {
+    match f {
+        .Float => 28
+        .Float2 => 29
+        .Float3 => 30
+        .Float4 => 31
+        .Half2 => 25
+        .Half4 => 27
+        .UChar4 => 3
+        .UChar4Normalized => 9
+        .UShort2 => 13
+        .UShort4 => 15
+    }
+}
+
+@derive(Copy, Eq)
+pub struct DepthStencilDesc {
+    pub depth_compare: CompareFunction
+    pub depth_write: bool
+}
+
+pub fn DepthStencilDesc.depth(compare: CompareFunction, write: bool) -> DepthStencilDesc {
+    DepthStencilDesc { depth_compare: compare, depth_write: write }
+}
+
+pub struct RenderPipelineDesc {
+    pub color_formats: [PixelFormat; 4]
+    pub color_count: u64
+    pub sample_count: u32
+    pub has_depth: bool
+    pub depth_format: PixelFormat
+    pub blend: BlendMode
+    pub vertex_stride: u32
+    pub vertex_attr_count: u32
+    pub vertex_formats: [VertexFormat; 8]
+    pub vertex_offsets: [u32; 8]
+    pub vertex_locations: [u32; 8]
+}
+
+pub fn RenderPipelineDesc.simple(format: PixelFormat) -> RenderPipelineDesc {
+    RenderPipelineDesc {
+        color_formats: [format; 4]
+        color_count: 1
+        sample_count: 1
+        has_depth: false
+        depth_format: .Depth32Float
+        blend: .None
+        vertex_stride: 0
+        vertex_attr_count: 0
+        vertex_formats: [.Float4; 8]
+        vertex_offsets: [0; 8]
+        vertex_locations: [0; 8]
+    }
+}
+
+pub fn RenderPipelineDesc.duplicate(p: RenderPipelineDesc) -> RenderPipelineDesc {
+    RenderPipelineDesc {
+        color_formats: p.color_formats
+        color_count: p.color_count
+        sample_count: p.sample_count
+        has_depth: p.has_depth
+        depth_format: p.depth_format
+        blend: p.blend
+        vertex_stride: p.vertex_stride
+        vertex_attr_count: p.vertex_attr_count
+        vertex_formats: p.vertex_formats
+        vertex_offsets: p.vertex_offsets
+        vertex_locations: p.vertex_locations
+    }
+}
+
+pub fn RenderPipelineDesc.color(p: RenderPipelineDesc, slot: u32, format: PixelFormat) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    let i = slot.to_u64()
+    if i < 4 {
+        out.color_formats[i] = format
+        if i + 1 > out.color_count {
+            out.color_count = i + 1
+        }
+    }
+    out
+}
+
+pub fn RenderPipelineDesc.sample_count(p: RenderPipelineDesc, count: u32) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    out.sample_count = count
+    out
+}
+
+pub fn RenderPipelineDesc.blend(p: RenderPipelineDesc, mode: BlendMode) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    out.blend = mode
+    out
+}
+
+pub fn RenderPipelineDesc.depth(p: RenderPipelineDesc, format: PixelFormat) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    out.has_depth = true
+    out.depth_format = format
+    out
+}
+
+pub fn RenderPipelineDesc.vertex_stride(p: RenderPipelineDesc, stride: u32) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    out.vertex_stride = stride
+    out
+}
+
+pub fn RenderPipelineDesc.vertex_attr(p: RenderPipelineDesc, location: u32, format: VertexFormat, offset: u32) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    let i = out.vertex_attr_count.to_u64()
+    if i < 8 {
+        out.vertex_formats[i] = format
+        out.vertex_offsets[i] = offset
+        out.vertex_locations[i] = location
+        out.vertex_attr_count = out.vertex_attr_count + 1
+    }
+    out
+}
+
+@derive(Copy)
+pub struct ColorAttachmentDesc {
+    pub texture: TextureView
+    pub resolve_texture: TextureView
+    pub load: LoadAction
+    pub store: StoreAction
+    pub clear: ClearColor
+}
+
+pub struct RenderPassDesc {
+    pub colors: [ColorAttachmentDesc; 4]
+    pub color_count: u64
+    pub depth: TextureView
+    pub has_depth: bool
+    pub depth_load: LoadAction
+    pub depth_store: StoreAction
+    pub clear_depth: f64
+    pub stencil: TextureView
+    pub has_stencil: bool
+    pub stencil_load: LoadAction
+    pub stencil_store: StoreAction
+    pub clear_stencil: u32
+}
+
+pub fn RenderPassDesc.empty() -> RenderPassDesc {
+    let blank = ColorAttachmentDesc {
+        texture: TextureView.from_handle(0)
+        resolve_texture: TextureView.from_handle(0)
+        load: .DontCare
+        store: .DontCare
+        clear: ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    }
+    RenderPassDesc {
+        colors: [blank; 4]
+        color_count: 0
+        depth: TextureView.from_handle(0)
+        has_depth: false
+        depth_load: .Clear
+        depth_store: .DontCare
+        clear_depth: 1.0
+        stencil: TextureView.from_handle(0)
+        has_stencil: false
+        stencil_load: .Clear
+        stencil_store: .DontCare
+        clear_stencil: 0
+    }
+}
+
+pub fn RenderPassDesc.duplicate(p: RenderPassDesc) -> RenderPassDesc {
+    RenderPassDesc {
+        colors: p.colors
+        color_count: p.color_count
+        depth: p.depth
+        has_depth: p.has_depth
+        depth_load: p.depth_load
+        depth_store: p.depth_store
+        clear_depth: p.clear_depth
+        stencil: p.stencil
+        has_stencil: p.has_stencil
+        stencil_load: p.stencil_load
+        stencil_store: p.stencil_store
+        clear_stencil: p.clear_stencil
+    }
+}
+
+pub fn RenderPassDesc.add_color(p: RenderPassDesc, target: TextureView, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderPassDesc {
+    let out = p.duplicate()
+    let i = out.color_count
+    if i < 4 {
+        out.colors[i] = ColorAttachmentDesc { texture: target, resolve_texture: TextureView.from_handle(0), load, store, clear }
+        out.color_count = i + 1
+    }
+    out
+}
+
+pub fn RenderPassDesc.with_resolve(p: RenderPassDesc, slot: u64, resolve: TextureView) -> RenderPassDesc {
+    let out = p.duplicate()
+    if slot < out.color_count && slot < 4 {
+        out.colors[slot].resolve_texture = resolve
+    }
+    out
+}
+
+pub fn RenderPassDesc.with_depth(p: RenderPassDesc, depth: TextureView, load: LoadAction, store: StoreAction, clear_depth: f64) -> RenderPassDesc {
+    let out = p.duplicate()
+    out.depth = depth
+    out.has_depth = true
+    out.depth_load = load
+    out.depth_store = store
+    out.clear_depth = clear_depth
+    out
+}
+
+pub fn RenderPassDesc.with_stencil(p: RenderPassDesc, stencil: TextureView, load: LoadAction, store: StoreAction, clear_stencil: u32) -> RenderPassDesc {
+    let out = p.duplicate()
+    out.stencil = stencil
+    out.has_stencil = true
+    out.stencil_load = load
+    out.stencil_store = store
+    out.clear_stencil = clear_stencil
+    out
+}
+
+@derive(Copy, Eq)
 pub enum Filter {
     Nearest
     Linear
@@ -256,12 +576,16 @@ pub fn LoadAction.to_raw(a: LoadAction) -> u32 {
 pub enum StoreAction {
     DontCare
     Store
+    MultisampleResolve
+    StoreAndMultisampleResolve
 }
 
 pub fn StoreAction.to_raw(a: StoreAction) -> u32 {
     match a {
         .DontCare => 0
         .Store => 1
+        .MultisampleResolve => 2
+        .StoreAndMultisampleResolve => 3
     }
 }
 
@@ -278,6 +602,22 @@ pub fn PrimitiveType.to_raw(p: PrimitiveType) -> u32 {
     }
 }
 
+pub const VISIBILITY_NONE: u64 = 0
+pub const VISIBILITY_DEVICE: u64 = 1
+pub const VISIBILITY_RESOURCE_ALIAS: u64 = 2
+
 pub const USAGE_SHADER_READ: u32 = 1
 pub const USAGE_SHADER_WRITE: u32 = 2
 pub const USAGE_RENDER_TARGET: u32 = 4
+
+pub const STAGE_VERTEX: u64 = 1
+pub const STAGE_FRAGMENT: u64 = 2
+pub const STAGE_TILE: u64 = 4
+pub const STAGE_OBJECT: u64 = 8
+pub const STAGE_MESH: u64 = 16
+pub const STAGE_RESOURCE_STATE: u64 = 1 << 26
+pub const STAGE_DISPATCH: u64 = 1 << 27
+pub const STAGE_BLIT: u64 = 1 << 28
+pub const STAGE_ACCELERATION_STRUCTURE: u64 = 1 << 29
+pub const STAGE_MACHINE_LEARNING: u64 = 1 << 30
+pub const STAGE_ALL: u64 = 0x7fffffffffffffff

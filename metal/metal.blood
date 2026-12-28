@@ -17,11 +17,15 @@ pub linear struct ComputePipeline { priv raw: u64 }
 pub linear struct RenderPipeline { priv raw: u64 }
 pub linear struct ComputeEncoder { priv raw: u64 }
 pub linear struct RenderEncoder { priv raw: u64 }
+pub linear struct DepthStencilState { priv raw: u64 }
+pub linear struct Feedback { priv raw: u64 }
 
 @derive(Copy, Eq)
 pub struct TextureView { priv raw: u64 }
 @derive(Copy, Eq)
 pub struct DrawableHandle { priv raw: u64 }
+@derive(Copy, Eq)
+pub struct ResourceId { priv raw: u64 }
 
 pub fn TextureView.from_handle(raw: u64) -> TextureView {
     TextureView { raw }
@@ -126,6 +130,17 @@ pub fn Device.new_compiler(d: Device) -> Compiler needs { MetalSys } fails { Met
     Compiler { raw }
 }
 
+pub fn Device.new_depth_stencil_state(d: Device, desc: DepthStencilDesc) -> DepthStencilState needs { MetalSys } fails { MetalError } {
+    let write: u32 = if desc.depth_write { 1 } else { 0 }
+    let raw = check_handle(MetalSys.depth_stencil_new(d.raw, desc.depth_compare.to_raw(), write))?
+    DepthStencilState { raw }
+}
+
+pub fn Device.new_feedback(d: Device) -> Feedback needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.feedback_new())?
+    Feedback { raw }
+}
+
 pub fn CommandQueue.add_residency_set(q: CommandQueue, s: ResidencySet) needs { MetalSys } {
     MetalSys.command_queue_add_residency_set(q.raw, s.raw)
 }
@@ -137,6 +152,35 @@ pub fn CommandQueue.remove_residency_set(q: CommandQueue, s: ResidencySet) needs
 pub fn CommandQueue.commit(q: CommandQueue, move cb: CommandBuffer) needs { MetalSys } {
     let CommandBuffer { raw } = move cb
     MetalSys.command_queue_commit(q.raw, raw)
+    MetalSys.release(raw)
+}
+
+pub fn CommandQueue.commit_many(q: CommandQueue, move cbs: Vec<CommandBuffer>) -> bool needs { MetalSys } {
+    let count = cbs.len()
+    if count == 0 || count > 32 {
+        for cb in move cbs {
+            let CommandBuffer { raw } = move cb
+            MetalSys.release(raw)
+        }
+        return false
+    }
+    let handles = Vec.with_capacity<u64>(count)
+    let owned = Vec.with_capacity<CommandBuffer>(count)
+    for cb in move cbs {
+        handles.push(cb.raw)
+        owned.push(cb)
+    }
+    MetalSys.command_queue_commit_many(q.raw, handles.view_of(), handles.len())
+    for cb in move owned {
+        let CommandBuffer { raw } = move cb
+        MetalSys.release(raw)
+    }
+    true
+}
+
+pub fn CommandQueue.commit_with_feedback(q: CommandQueue, move cb: CommandBuffer, fb: Feedback) needs { MetalSys } {
+    let CommandBuffer { raw } = move cb
+    MetalSys.command_queue_commit_with_feedback(q.raw, raw, fb.raw)
     MetalSys.release(raw)
 }
 
@@ -174,6 +218,20 @@ pub fn CommandBuffer.end(cb: CommandBuffer) needs { MetalSys } {
     MetalSys.command_buffer_end(cb.raw)
 }
 
+pub fn CommandBuffer.set_label(cb: CommandBuffer, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_buffer_set_label(cb.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn CommandBuffer.push_debug_group(cb: CommandBuffer, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_buffer_push_debug_group(cb.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn CommandBuffer.pop_debug_group(cb: CommandBuffer) needs { MetalSys } {
+    MetalSys.command_buffer_pop_debug_group(cb.raw)
+}
+
 pub fn CommandBuffer.release(move cb: CommandBuffer) needs { MetalSys } {
     let CommandBuffer { raw } = move cb
     MetalSys.release(raw)
@@ -184,14 +242,46 @@ pub fn CommandBuffer.begin_compute(cb: CommandBuffer) -> ComputeEncoder needs { 
     ComputeEncoder { raw }
 }
 
-pub fn CommandBuffer.begin_render(cb: CommandBuffer, target: TextureView, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
-    let desc = RawRenderPassDesc {
-        target_texture: target.raw
-        load_action: load.to_raw()
-        store_action: store.to_raw()
-        clear
+priv fn raw_pass_desc(desc: RenderPassDesc) -> RawRenderPassDesc {
+    let raw = RawRenderPassDesc {
+        color_textures: [0; 4]
+        resolve_textures: [0; 4]
+        depth_texture: desc.depth.raw
+        stencil_texture: desc.stencil.raw
+        clear_depth: desc.clear_depth
+        clear_r: [0.0; 4]
+        clear_g: [0.0; 4]
+        clear_b: [0.0; 4]
+        clear_a: [0.0; 4]
+        color_loads: [0; 4]
+        color_stores: [0; 4]
+        color_count: desc.color_count.to_u32()
+        clear_stencil: desc.clear_stencil
+        depth_load: desc.depth_load.to_raw()
+        depth_store: desc.depth_store.to_raw()
+        stencil_load: desc.stencil_load.to_raw()
+        stencil_store: desc.stencil_store.to_raw()
     }
-    let raw = check_handle(MetalSys.render_encoder_begin(cb.raw, desc))?
+    for i in 0..desc.color_count {
+        let c = desc.colors[i]
+        raw.color_textures[i] = c.texture.raw
+        raw.resolve_textures[i] = c.resolve_texture.raw
+        raw.clear_r[i] = c.clear.r
+        raw.clear_g[i] = c.clear.g
+        raw.clear_b[i] = c.clear.b
+        raw.clear_a[i] = c.clear.a
+        raw.color_loads[i] = c.load.to_raw()
+        raw.color_stores[i] = c.store.to_raw()
+    }
+    raw
+}
+
+pub fn CommandBuffer.begin_render(cb: CommandBuffer, target: TextureView, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    cb.begin_render_desc(RenderPassDesc.empty().add_color(target, load, store, clear))?
+}
+
+pub fn CommandBuffer.begin_render_desc(cb: CommandBuffer, desc: RenderPassDesc) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.render_encoder_begin(cb.raw, raw_pass_desc(desc)))?
     RenderEncoder { raw }
 }
 
@@ -265,6 +355,13 @@ pub fn FrameRing.begin_render(r: FrameRing, target: TextureView, load: LoadActio
     r.cb2.begin_render(target, load, store, clear)?
 }
 
+pub fn FrameRing.begin_render_desc(r: FrameRing, desc: RenderPassDesc) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    let slot = r.next % 3
+    if slot == 0 { return r.cb0.begin_render_desc(desc)? }
+    if slot == 1 { return r.cb1.begin_render_desc(desc)? }
+    r.cb2.begin_render_desc(desc)?
+}
+
 pub fn FrameRing.commit(mut r: FrameRing, q: CommandQueue) needs { MetalSys } {
     let slot = r.next % 3
     if slot == 0 {
@@ -314,6 +411,26 @@ pub fn ResidencySet.remove_texture(s: ResidencySet, t: Texture) needs { MetalSys
     MetalSys.residency_set_remove(s.raw, t.raw)
 }
 
+pub fn ResidencySet.add_many(s: ResidencySet, items: [ResourceId]) needs { MetalSys } {
+    let handles = Vec.with_capacity<u64>(items.len())
+    for i in 0..items.len() {
+        handles.push(items[i].raw)
+    }
+    if handles.len() > 0 {
+        MetalSys.residency_set_add_many(s.raw, handles.view_of(), handles.len())
+    }
+}
+
+pub fn ResidencySet.remove_many(s: ResidencySet, items: [ResourceId]) needs { MetalSys } {
+    let handles = Vec.with_capacity<u64>(items.len())
+    for i in 0..items.len() {
+        handles.push(items[i].raw)
+    }
+    if handles.len() > 0 {
+        MetalSys.residency_set_remove_many(s.raw, handles.view_of(), handles.len())
+    }
+}
+
 pub fn ResidencySet.commit(s: ResidencySet) needs { MetalSys } {
     MetalSys.residency_set_commit(s.raw)
 }
@@ -352,6 +469,10 @@ pub fn Buffer.len(b: Buffer) -> u64 needs { MetalSys } {
     MetalSys.buffer_length(b.raw)
 }
 
+pub fn Buffer.residency_id(b: Buffer) -> ResourceId {
+    ResourceId { raw: b.raw }
+}
+
 pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { MetalSys } fails { MetalError } {
     if MetalSys.buffer_write(b.raw, offset, src, src.len()) == 0 {
         fail last_error()
@@ -375,6 +496,10 @@ pub fn Texture.view(t: Texture) -> TextureView {
 
 pub fn Texture.resource_id(t: Texture) -> u64 needs { MetalSys } {
     MetalSys.texture_resource_id(t.raw)
+}
+
+pub fn Texture.residency_id(t: Texture) -> ResourceId {
+    ResourceId { raw: t.raw }
 }
 
 pub fn Texture.width(t: Texture) -> u64 needs { MetalSys } {
@@ -464,6 +589,41 @@ pub fn Compiler.new_render_pipeline(c: Compiler, lib: Library, vs_name: str, fs_
     RenderPipeline { raw }
 }
 
+priv fn raw_pipeline_desc(desc: RenderPipelineDesc) -> RawPipelineDesc {
+    let raw = RawPipelineDesc {
+        color_formats: [0; 4]
+        color_count: desc.color_count.to_u32()
+        sample_count: desc.sample_count
+        depth_format: desc.depth_format.to_raw()
+        blend_mode: desc.blend.to_raw()
+        vertex_stride: desc.vertex_stride
+        vertex_attr_count: desc.vertex_attr_count
+        vertex_formats: [0; 8]
+        vertex_offsets: [0; 8]
+        vertex_locations: [0; 8]
+    }
+    for i in 0..desc.color_count {
+        if i < 4 {
+            raw.color_formats[i] = desc.color_formats[i].to_raw()
+        }
+    }
+    for i in 0..desc.vertex_attr_count.to_u64() {
+        if i < 8 {
+            raw.vertex_formats[i] = desc.vertex_formats[i].to_raw()
+            raw.vertex_offsets[i] = desc.vertex_offsets[i]
+            raw.vertex_locations[i] = desc.vertex_locations[i]
+        }
+    }
+    raw
+}
+
+pub fn Compiler.new_render_pipeline_desc(c: Compiler, lib: Library, vs_name: str, fs_name: str, desc: RenderPipelineDesc) -> RenderPipeline needs { MetalSys } fails { MetalError } {
+    let vs = std.bytes.of_str(vs_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = check_handle(MetalSys.render_pipeline_new_desc(c.raw, lib.raw, vs.view_of(), vs.len(), fs.view_of(), fs.len(), raw_pipeline_desc(desc)))?
+    RenderPipeline { raw }
+}
+
 pub fn Compiler.release(move c: Compiler) needs { MetalSys } {
     let Compiler { raw } = move c
     MetalSys.release(raw)
@@ -484,6 +644,34 @@ pub fn RenderPipeline.release(move p: RenderPipeline) needs { MetalSys } {
     MetalSys.release(raw)
 }
 
+pub fn DepthStencilState.release(move s: DepthStencilState) needs { MetalSys } {
+    let DepthStencilState { raw } = move s
+    MetalSys.release(raw)
+}
+
+pub fn Feedback.has_result(f: Feedback) -> bool needs { MetalSys } {
+    MetalSys.feedback_has_result(f.raw) != 0
+}
+
+pub fn Feedback.gpu_time_ms(f: Feedback) -> f64 needs { MetalSys } {
+    MetalSys.feedback_gpu_time_ms(f.raw)
+}
+
+pub fn Feedback.error_code(f: Feedback) -> i32 needs { MetalSys } {
+    MetalSys.feedback_error_code(f.raw)
+}
+
+pub fn Feedback.error_detail(f: Feedback) -> str needs { MetalSys } {
+    let buf = Vec.filled<u8>(512, 0)
+    let n = MetalSys.feedback_error_copy(f.raw, mut buf.items.slice_mut(0, 512), 512)
+    std.text.from_utf8_slice(buf.items.slice(0, n)) catch { std.Malformed { .. } => "gpu execution error" }
+}
+
+pub fn Feedback.release(move f: Feedback) needs { MetalSys } {
+    let Feedback { raw } = move f
+    MetalSys.release(raw)
+}
+
 pub fn ComputeEncoder.set_pipeline(e: ComputeEncoder, p: ComputePipeline) needs { MetalSys } {
     MetalSys.compute_encoder_set_pipeline(e.raw, p.raw)
 }
@@ -494,6 +682,36 @@ pub fn ComputeEncoder.set_arg_table(e: ComputeEncoder, t: ArgumentTable) needs {
 
 pub fn ComputeEncoder.dispatch_threads(e: ComputeEncoder, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) needs { MetalSys } {
     MetalSys.compute_encoder_dispatch_threads(e.raw, gx, gy, gz, tx, ty, tz)
+}
+
+pub fn ComputeEncoder.set_label(e: ComputeEncoder, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_encoder_set_label(e.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn ComputeEncoder.push_debug_group(e: ComputeEncoder, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_encoder_push_debug_group(e.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn ComputeEncoder.pop_debug_group(e: ComputeEncoder) needs { MetalSys } {
+    MetalSys.command_encoder_pop_debug_group(e.raw)
+}
+
+pub fn ComputeEncoder.copy_buffer(e: ComputeEncoder, src: Buffer, src_offset: u64, dst: Buffer, dst_offset: u64, size: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_copy_buffer(e.raw, src.raw, src_offset, dst.raw, dst_offset, size)
+}
+
+pub fn ComputeEncoder.copy_buffer_to_texture(e: ComputeEncoder, buffer: Buffer, buffer_offset: u64, bytes_per_row: u64, bytes_per_image: u64, width: u64, height: u64, depth: u64, texture: Texture, slice: u64, level: u64, origin_x: u64, origin_y: u64, origin_z: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_copy_buffer_to_texture(e.raw, buffer.raw, buffer_offset, bytes_per_row, bytes_per_image, width, height, depth, texture.raw, slice, level, origin_x, origin_y, origin_z)
+}
+
+pub fn ComputeEncoder.copy_texture(e: ComputeEncoder, src: Texture, dst: Texture) needs { MetalSys } {
+    MetalSys.compute_encoder_copy_texture(e.raw, src.raw, dst.raw)
+}
+
+pub fn ComputeEncoder.barrier(e: ComputeEncoder, after_stages: u64, before_stages: u64, visibility: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_barrier(e.raw, after_stages, before_stages, visibility)
 }
 
 pub fn ComputeEncoder.end(move e: ComputeEncoder) needs { MetalSys } {
@@ -520,6 +738,42 @@ pub fn RenderEncoder.set_fragment_arg_table(e: RenderEncoder, t: ArgumentTable) 
 
 pub fn RenderEncoder.draw(e: RenderEncoder, prim: PrimitiveType, vertex_start: u64, vertex_count: u64, instance_count: u64) needs { MetalSys } {
     MetalSys.render_encoder_draw(e.raw, prim.to_raw(), vertex_start, vertex_count, instance_count)
+}
+
+pub fn RenderEncoder.draw_indexed(e: RenderEncoder, prim: PrimitiveType, index_buffer: IndexBuffer, index_count: u64, instance_count: u64) needs { MetalSys } {
+    let width: u64 = if index_buffer.index_type == .UInt16 { 2 } else { 4 }
+    let draw_count: u64 = if index_count > index_buffer.count { index_buffer.count } else { index_count }
+    MetalSys.render_encoder_draw_indexed(e.raw, prim.to_raw(), draw_count, index_buffer.index_type.to_raw(), index_buffer.buffer.gpu_address(), index_buffer.count * width, instance_count)
+}
+
+pub fn RenderEncoder.set_depth_stencil_state(e: RenderEncoder, state: DepthStencilState) needs { MetalSys } {
+    MetalSys.render_encoder_set_depth_stencil_state(e.raw, state.raw)
+}
+
+pub fn RenderEncoder.set_scissor(e: RenderEncoder, x: u64, y: u64, width: u64, height: u64) needs { MetalSys } {
+    MetalSys.render_encoder_set_scissor(e.raw, x, y, width, height)
+}
+
+pub fn RenderEncoder.set_cull_mode(e: RenderEncoder, mode: CullMode) needs { MetalSys } {
+    MetalSys.render_encoder_set_cull_mode(e.raw, mode.to_raw())
+}
+
+pub fn RenderEncoder.set_front_facing(e: RenderEncoder, winding: Winding) needs { MetalSys } {
+    MetalSys.render_encoder_set_front_facing(e.raw, winding.to_raw())
+}
+
+pub fn RenderEncoder.set_label(e: RenderEncoder, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_encoder_set_label(e.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn RenderEncoder.push_debug_group(e: RenderEncoder, label: str) needs { MetalSys } {
+    let bytes = std.bytes.of_str(label)
+    MetalSys.command_encoder_push_debug_group(e.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn RenderEncoder.pop_debug_group(e: RenderEncoder) needs { MetalSys } {
+    MetalSys.command_encoder_pop_debug_group(e.raw)
 }
 
 pub fn RenderEncoder.end(move e: RenderEncoder) needs { MetalSys } {

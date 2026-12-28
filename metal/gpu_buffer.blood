@@ -148,6 +148,10 @@ pub fn ResidencySet.add_gpu_buffer<T: GpuElement>(s: ResidencySet, b: GpuBuffer<
     s.add_buffer(b.buffer)
 }
 
+pub fn GpuBuffer.residency_id<T: GpuElement>(b: GpuBuffer<T>) -> ResourceId {
+    b.buffer.residency_id()
+}
+
 pub fn ArgumentTable.set_gpu_buffer<T: GpuElement>(t: ArgumentTable, b: GpuBuffer<T>, index: u32) needs { MetalSys } {
     t.set_buffer(b.buffer, index)
 }
