@@ -1,0 +1,203 @@
+// Renders animated rounded SDF cards with analytic Gaussian shadows in a live Metal 4 window.
+namespace example_sdf_cards
+
+@repr(C)
+@derive(abi.Metal, Copy)
+priv struct FrameUniforms {
+    width: f32
+    height: f32
+    time: f32
+    pad: f32
+}
+
+priv fn write_f32_le(mut out: [u8], idx: u64, val: f32) {
+    let bits = val.to_bits()
+    let off = idx * 4
+    out[off] = (bits & 255).to_u8()
+    out[off + 1] = ((bits >> 8) & 255).to_u8()
+    out[off + 2] = ((bits >> 16) & 255).to_u8()
+    out[off + 3] = ((bits >> 24) & 255).to_u8()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { metal.MetalError, std.sys.IoError } {
+    provide { metal.MetalSys, metal_window.WindowSys } {
+        let header = abi.metal_header([abi.Metal.metal_decl(Option<FrameUniforms>.None)])
+        let body = """
+inline float erf_approx(float x) {
+    float s = sign(x);
+    float a = abs(x);
+    float t = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;
+    t *= t;
+    return s - s / (t * t);
+}
+
+inline float rounded_box_sdf(float2 p, float2 half_size, float r) {
+    float2 q = abs(p) - half_size + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+inline float box_shadow(float2 p, float2 half_size, float sigma) {
+    float2 lo = (p + half_size) / (sigma * 1.41421356);
+    float2 hi = (p - half_size) / (sigma * 1.41421356);
+    float sx = 0.5 * (erf_approx(lo.x) - erf_approx(hi.x));
+    float sy = 0.5 * (erf_approx(lo.y) - erf_approx(hi.y));
+    return clamp(sx * sy, 0.0, 1.0);
+}
+
+struct VOut { float4 pos [[position]]; float2 uv; };
+
+vertex VOut vs_main(uint vid [[vertex_id]]) {
+    float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    VOut o;
+    o.pos = float4(pos[vid], 0.0, 1.0);
+    o.uv = pos[vid] * float2(0.5, -0.5) + 0.5;
+    return o;
+}
+
+fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer(0)]]) {
+    float2 res = float2(u.width, u.height);
+    float2 p = in.uv * res;
+    float s = min(res.x, res.y);
+    float3 bg = mix(float3(0.055, 0.062, 0.088), float3(0.025, 0.028, 0.042), in.uv.y);
+    float glow = exp(-length((in.uv - float2(0.5 + 0.14 * sin(u.time * 0.4), 0.42)) * float2(1.4, 1.8)) * 2.1);
+    bg += float3(0.22, 0.04, 0.07) * glow;
+
+    float3 col = bg;
+    float3 palette[5] = {
+        float3(0.86, 0.18, 0.24),
+        float3(0.16, 0.18, 0.24),
+        float3(0.13, 0.15, 0.21),
+        float3(0.20, 0.22, 0.29),
+        float3(0.95, 0.42, 0.26)
+    };
+    for (int i = 0; i < 5; i++) {
+        float fi = float(i) - 2.0;
+        float phase = u.time * 0.9 + fi * 0.85;
+        float2 center = res * 0.5 + float2(fi * s * 0.19, sin(phase) * s * 0.075);
+        float2 hs = float2(s * 0.13, s * 0.19);
+        float r = s * 0.022;
+        float ang = sin(phase * 0.7) * 0.09 + fi * 0.05;
+        float ca = cos(ang);
+        float sa = sin(ang);
+        float2 lp = float2(ca * (p.x - center.x) - sa * (p.y - center.y),
+                           sa * (p.x - center.x) + ca * (p.y - center.y));
+
+        float sh = box_shadow(lp - float2(0.0, s * 0.028), hs, s * 0.032);
+        col *= (1.0 - sh * 0.55);
+
+        float d = rounded_box_sdf(lp, hs, r);
+        float aa = max(fwidth(d), 0.75);
+        float fill = 1.0 - smoothstep(-aa, aa, d);
+        float rim = (1.0 - smoothstep(-aa, aa * 1.4, abs(d + 1.5))) * 0.35;
+        float grad = clamp(0.5 - lp.y / (hs.y * 2.0), 0.0, 1.0);
+        float3 card = palette[i] * (0.82 + 0.30 * grad);
+        col = mix(col, card, fill);
+        col += rim * fill * float3(1.0, 0.95, 0.96);
+    }
+    return float4(col, 1.0);
+}
+"""
+        let msl = "$header\n$body"
+
+        let dev = metal.Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let a0 = dev.new_command_allocator()?
+        defer a0.release()
+        let a1 = dev.new_command_allocator()?
+        defer a1.release()
+        let a2 = dev.new_command_allocator()?
+        defer a2.release()
+        let cb = dev.new_command_buffer()?
+        defer cb.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(1, 0, 0)?
+        defer tbl.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pso = comp.new_render_pipeline(lib, "vs_main", "fs_main", .Bgra8Unorm)?
+        defer pso.release()
+
+        let ubuf = dev.new_buffer(16)?
+        defer ubuf.release()
+        rs.add_buffer(ubuf)
+        rs.commit()
+        queue.add_residency_set(rs)
+        tbl.set_buffer(ubuf, 0)
+
+        let .Some(win) = metal_window.Window.open(1280, 720, "bloody-metal · Metal 4 SDF Cards", dev) else {
+            std.sys.Stdio.write_out("failed to open window\n")?
+            return
+        }
+        defer win.close()
+
+        let start_ns = std.perf.now_ns()
+        let fps_t0 = start_ns
+        let fps_frames: u64 = 0
+        let frame_idx: u64 = 0
+        let ubytes = Vec.filled<u8>(16, 0)
+        let clear = metal.ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+        while win.pump() {
+            let slot = frame_idx % 3
+            if frame_idx >= 3 {
+                let _ = ev.wait(frame_idx - 2, 1000)
+            }
+            if slot == 0 { a0.reset() }
+            else if slot == 1 { a1.reset() }
+            else { a2.reset() }
+
+            let .Some(drawable) = win.next_drawable() else { continue }
+            errdefer drawable.discard()
+            let now_ns = std.perf.now_ns()
+            let t = ((now_ns - start_ns).to_f64() / 1000000000.0).to_f32()
+            let w = win.width()
+            let h = win.height()
+
+            write_f32_le(mut ubytes.items.slice_mut(0, 16), 0, w.to_f32())
+            write_f32_le(mut ubytes.items.slice_mut(0, 16), 1, h.to_f32())
+            write_f32_le(mut ubytes.items.slice_mut(0, 16), 2, t)
+            write_f32_le(mut ubytes.items.slice_mut(0, 16), 3, 0.0)
+            ubuf.write(0, ubytes.view_of())
+
+            let vp = metal.Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+            let draw_raw = drawable.raw()
+            let tex_raw = drawable.texture_raw()
+
+            if slot == 0 { cb.begin(a0) }
+            else if slot == 1 { cb.begin(a1) }
+            else { cb.begin(a2) }
+            let enc = cb.begin_render_raw(tex_raw, .DontCare, .Store, clear)?
+            enc.set_pipeline(pso)
+            enc.set_viewport(vp)
+            enc.set_fragment_arg_table(tbl)
+            enc.draw(.Triangle, 0, 3, 1)
+            enc.end()
+            cb.end()
+
+            queue.wait_drawable_raw(draw_raw)
+            queue.commit(cb)
+            queue.signal_drawable_raw(draw_raw)
+            queue.signal_event(ev, frame_idx + 1)
+            drawable.present()
+
+            frame_idx += 1
+            fps_frames += 1
+            let dt_ns = now_ns - fps_t0
+            if dt_ns >= 500000000 {
+                let fps = (fps_frames.to_f64() * 1000000000.0 / dt_ns.to_f64()).to_u64()
+                win.set_title("bloody-metal · Metal 4 · ${fps} FPS · ${w}x${h}")
+                fps_t0 = now_ns
+                fps_frames = 0
+            }
+        }
+        let _ = ev.wait(frame_idx, 2000)
+        queue.remove_residency_set(rs)
+    }
+}

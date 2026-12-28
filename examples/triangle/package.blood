@@ -1,0 +1,9 @@
+// Minimal runnable offscreen Metal 4 triangle example exporting a PPM image.
+Package {
+    name: "example_triangle"
+    entry: "example_triangle.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "metal", allow_ffi: true }
+    ]
+}

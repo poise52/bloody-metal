@@ -1,0 +1,68 @@
+// Public value types, enums, and error records for Metal 4 operations.
+namespace metal
+
+@derive(Eq, Show)
+pub struct MetalError {
+    pub code: i32
+    pub detail: str
+}
+
+@derive(Copy, Eq)
+pub enum PixelFormat {
+    Rgba8Unorm
+    Bgra8Unorm
+    R8Unorm
+}
+
+pub fn PixelFormat.to_raw(f: PixelFormat) -> u32 {
+    match f {
+        .Rgba8Unorm => 70
+        .Bgra8Unorm => 80
+        .R8Unorm => 10
+    }
+}
+
+@derive(Copy, Eq)
+pub enum LoadAction {
+    DontCare
+    Load
+    Clear
+}
+
+pub fn LoadAction.to_raw(a: LoadAction) -> u32 {
+    match a {
+        .DontCare => 0
+        .Load => 1
+        .Clear => 2
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StoreAction {
+    DontCare
+    Store
+}
+
+pub fn StoreAction.to_raw(a: StoreAction) -> u32 {
+    match a {
+        .DontCare => 0
+        .Store => 1
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PrimitiveType {
+    Triangle
+    TriangleStrip
+}
+
+pub fn PrimitiveType.to_raw(p: PrimitiveType) -> u32 {
+    match p {
+        .Triangle => 3
+        .TriangleStrip => 4
+    }
+}
+
+pub const USAGE_SHADER_READ: u32 = 1
+pub const USAGE_SHADER_WRITE: u32 = 2
+pub const USAGE_RENDER_TARGET: u32 = 4

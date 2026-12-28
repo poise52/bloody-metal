@@ -1,0 +1,11 @@
+// Live windowed Metal 4 demo rendering animated SDF cards with analytic Gaussian shadows.
+Package {
+    name: "example_sdf_cards"
+    entry: "example_sdf_cards.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "abi", source: .Blood }
+        Dep { name: "metal", allow_ffi: true }
+        Dep { name: "metal_window", allow_ffi: true }
+    ]
+}

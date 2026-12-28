@@ -1,0 +1,9 @@
+// Minimal runnable Metal 4 compute example (vec_add with readback).
+Package {
+    name: "example_compute"
+    entry: "example_compute.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "metal", allow_ffi: true }
+    ]
+}

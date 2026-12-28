@@ -1,0 +1,16 @@
+// Headless Metal 4 bindings package linking the native Objective-C shim on macOS.
+Package {
+    name: "metal"
+    caps: []
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+    ffi: Ffi {
+        symbols: ["bm_*"]
+        macos: Link {
+            c_sources: ["native/blood_metal_shim.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["Metal", "Foundation", "QuartzCore"]
+        }
+    }
+    deps: [Dep { name: "abi", source: .Blood }]
+}

@@ -1,0 +1,18 @@
+// Optional macOS AppKit and CAMetalLayer window host for presenting Metal 4 frames.
+Package {
+    name: "metal_window"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "metal", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["bmw_*"]
+        macos: Link {
+            c_sources: ["native/window_shim.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "Foundation"]
+        }
+    }
+}

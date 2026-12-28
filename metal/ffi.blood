@@ -1,0 +1,102 @@
+// Raw extern service declarations mapping the flat C ABI from native/blood_metal_shim.h.
+namespace metal
+
+@repr(C)
+@derive(Copy)
+pub struct ClearColor {
+    pub r: f64
+    pub g: f64
+    pub b: f64
+    pub a: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct RawRenderPassDesc {
+    pub target_texture: u64
+    pub load_action: u32
+    pub store_action: u32
+    pub clear: ClearColor
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Viewport {
+    pub origin_x: f64
+    pub origin_y: f64
+    pub width: f64
+    pub height: f64
+    pub z_near: f64
+    pub z_far: f64
+}
+
+pub extern service MetalSys {
+    fn last_error_code() -> i32 = "bm_last_error_code"
+    fn last_error_copy(@ptr mut out: [u8], cap: u64) -> u64 = "bm_last_error_copy"
+
+    fn device_default() -> u64 = "bm_device_default"
+    fn device_supports_metal4(device: u64) -> u32 = "bm_device_supports_metal4"
+    fn device_copy_name(device: u64, @ptr mut out: [u8], cap: u64) -> u64 = "bm_device_copy_name"
+    fn release(handle: u64) = "bm_release"
+
+    fn command_queue_new(device: u64) -> u64 = "bm_command_queue_new"
+    fn command_queue_add_residency_set(queue: u64, set: u64) = "bm_command_queue_add_residency_set"
+    fn command_queue_remove_residency_set(queue: u64, set: u64) = "bm_command_queue_remove_residency_set"
+    fn command_queue_commit(queue: u64, cmd_buf: u64) = "bm_command_queue_commit"
+    fn command_queue_signal_event(queue: u64, event: u64, value: u64) = "bm_command_queue_signal_event"
+    fn command_queue_wait_drawable(queue: u64, drawable: u64) = "bm_command_queue_wait_drawable"
+    fn command_queue_signal_drawable(queue: u64, drawable: u64) = "bm_command_queue_signal_drawable"
+
+    fn command_allocator_new(device: u64) -> u64 = "bm_command_allocator_new"
+    fn command_allocator_reset(allocator: u64) = "bm_command_allocator_reset"
+
+    fn command_buffer_new(device: u64) -> u64 = "bm_command_buffer_new"
+    fn command_buffer_begin(cmd_buf: u64, allocator: u64) = "bm_command_buffer_begin"
+    fn command_buffer_end(cmd_buf: u64) = "bm_command_buffer_end"
+
+    fn residency_set_new(device: u64) -> u64 = "bm_residency_set_new"
+    fn residency_set_add(set: u64, allocation: u64) = "bm_residency_set_add"
+    fn residency_set_remove(set: u64, allocation: u64) = "bm_residency_set_remove"
+    fn residency_set_commit(set: u64) = "bm_residency_set_commit"
+
+    fn arg_table_new(device: u64, max_buffers: u32, max_textures: u32, max_samplers: u32) -> u64 = "bm_arg_table_new"
+    fn arg_table_set_address(table: u64, gpu_address: u64, index: u32) = "bm_arg_table_set_address"
+    fn arg_table_set_texture(table: u64, resource_id: u64, index: u32) = "bm_arg_table_set_texture"
+
+    fn buffer_new(device: u64, len_bytes: u64) -> u64 = "bm_buffer_new"
+    fn buffer_gpu_address(buffer: u64) -> u64 = "bm_buffer_gpu_address"
+    fn buffer_length(buffer: u64) -> u64 = "bm_buffer_length"
+    fn buffer_write(buffer: u64, offset: u64, @ptr src: [u8], len: u64) = "bm_buffer_write"
+    fn buffer_read(buffer: u64, offset: u64, @ptr mut dst: [u8], len: u64) = "bm_buffer_read"
+
+    fn texture_new_2d(device: u64, pixel_format: u32, width: u64, height: u64, usage: u32) -> u64 = "bm_texture_new_2d"
+    fn texture_resource_id(texture: u64) -> u64 = "bm_texture_resource_id"
+    fn texture_width(texture: u64) -> u64 = "bm_texture_width"
+    fn texture_height(texture: u64) -> u64 = "bm_texture_height"
+    fn texture_read_rgba(texture: u64, @ptr mut dst: [u8], bytes_per_row: u64, width: u64, height: u64) = "bm_texture_read_rgba"
+
+    fn event_new(device: u64) -> u64 = "bm_event_new"
+    fn event_signaled_value(event: u64) -> u64 = "bm_event_signaled_value"
+    fn event_wait(event: u64, value: u64, timeout_ms: u64) -> i32 = "bm_event_wait"
+
+    fn compiler_new(device: u64) -> u64 = "bm_compiler_new"
+    fn library_new_source(compiler: u64, device: u64, @ptr src: [u8], len: u64) -> u64 = "bm_library_new_source"
+    fn library_new_data(device: u64, @ptr data: [u8], len: u64) -> u64 = "bm_library_new_data"
+
+    fn compute_pipeline_new(compiler: u64, library: u64, @ptr fn_name: [u8], fn_len: u64) -> u64 = "bm_compute_pipeline_new"
+    fn render_pipeline_new(compiler: u64, library: u64, @ptr vs_name: [u8], vs_len: u64, @ptr fs_name: [u8], fs_len: u64, pixel_format: u32) -> u64 = "bm_render_pipeline_new"
+
+    fn compute_encoder_begin(cmd_buf: u64) -> u64 = "bm_compute_encoder_begin"
+    fn compute_encoder_set_pipeline(encoder: u64, pipeline: u64) = "bm_compute_encoder_set_pipeline"
+    fn compute_encoder_set_arg_table(encoder: u64, table: u64) = "bm_compute_encoder_set_arg_table"
+    fn compute_encoder_dispatch_threads(encoder: u64, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) = "bm_compute_encoder_dispatch_threads"
+    fn compute_encoder_end(encoder: u64) = "bm_compute_encoder_end"
+
+    fn render_encoder_begin(cmd_buf: u64, desc: RawRenderPassDesc) -> u64 = "bm_render_encoder_begin"
+    fn render_encoder_set_pipeline(encoder: u64, pipeline: u64) = "bm_render_encoder_set_pipeline"
+    fn render_encoder_set_viewport(encoder: u64, vp: Viewport) = "bm_render_encoder_set_viewport"
+    fn render_encoder_set_vertex_arg_table(encoder: u64, table: u64) = "bm_render_encoder_set_vertex_arg_table"
+    fn render_encoder_set_fragment_arg_table(encoder: u64, table: u64) = "bm_render_encoder_set_fragment_arg_table"
+    fn render_encoder_draw(encoder: u64, primitive_type: u32, vertex_start: u64, vertex_count: u64, instance_count: u64) = "bm_render_encoder_draw"
+    fn render_encoder_end(encoder: u64) = "bm_render_encoder_end"
+}

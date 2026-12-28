@@ -1,0 +1,11 @@
+// bloody-metal workspace pinning Blood 0.0.25 and grouping library and example packages.
+Workspace {
+    toolchain: "0.0.25"
+    members: [
+        "metal",
+        "metal_window",
+        "examples/compute",
+        "examples/triangle",
+        "examples/sdf_cards",
+    ]
+}

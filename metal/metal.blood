@@ -1,0 +1,358 @@
+// Safe linear handle wrappers over the Metal 4 shim for deterministic release without GC.
+namespace metal
+
+pub linear struct Device { priv raw: u64 }
+pub linear struct CommandQueue { priv raw: u64 }
+pub linear struct CommandAllocator { priv raw: u64 }
+pub linear struct CommandBuffer { priv raw: u64 }
+pub linear struct ResidencySet { priv raw: u64 }
+pub linear struct ArgumentTable { priv raw: u64 }
+pub linear struct Buffer { priv raw: u64 }
+pub linear struct Texture { priv raw: u64 }
+pub linear struct SharedEvent { priv raw: u64 }
+pub linear struct Compiler { priv raw: u64 }
+pub linear struct Library { priv raw: u64 }
+pub linear struct ComputePipeline { priv raw: u64 }
+pub linear struct RenderPipeline { priv raw: u64 }
+pub linear struct ComputeEncoder { priv raw: u64 }
+pub linear struct RenderEncoder { priv raw: u64 }
+
+priv fn last_error() -> MetalError needs { MetalSys } {
+    let code = MetalSys.last_error_code()
+    let buf = Vec.filled<u8>(512, 0)
+    let n = MetalSys.last_error_copy(mut buf.items.slice_mut(0, 512), 512)
+    let detail = std.text.from_utf8_slice(buf.items.slice(0, n)) catch { std.Malformed { .. } => "metal error" }
+    MetalError { code, detail }
+}
+
+priv fn check_handle(raw: u64) -> u64 needs { MetalSys } fails { MetalError } {
+    if raw == 0 {
+        fail last_error()
+    }
+    raw
+}
+
+pub fn Device.default() -> Device needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.device_default())?
+    Device { raw }
+}
+
+pub fn Device.raw(d: Device) -> u64 { d.raw }
+
+pub fn Device.supports_metal4(d: Device) -> bool needs { MetalSys } {
+    MetalSys.device_supports_metal4(d.raw) != 0
+}
+
+pub fn Device.name(d: Device) -> str needs { MetalSys } {
+    let buf = Vec.filled<u8>(256, 0)
+    let n = MetalSys.device_copy_name(d.raw, mut buf.items.slice_mut(0, 256), 256)
+    std.text.from_utf8_slice(buf.items.slice(0, n)) catch { std.Malformed { .. } => "unknown" }
+}
+
+pub fn Device.release(move d: Device) needs { MetalSys } {
+    let Device { raw } = move d
+    MetalSys.release(raw)
+}
+
+pub fn Device.new_command_queue(d: Device) -> CommandQueue needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.command_queue_new(d.raw))?
+    CommandQueue { raw }
+}
+
+pub fn Device.new_command_allocator(d: Device) -> CommandAllocator needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.command_allocator_new(d.raw))?
+    CommandAllocator { raw }
+}
+
+pub fn Device.new_command_buffer(d: Device) -> CommandBuffer needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.command_buffer_new(d.raw))?
+    CommandBuffer { raw }
+}
+
+pub fn Device.new_residency_set(d: Device) -> ResidencySet needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.residency_set_new(d.raw))?
+    ResidencySet { raw }
+}
+
+pub fn Device.new_arg_table(d: Device, max_buffers: u32, max_textures: u32, max_samplers: u32) -> ArgumentTable needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.arg_table_new(d.raw, max_buffers, max_textures, max_samplers))?
+    ArgumentTable { raw }
+}
+
+pub fn Device.new_buffer(d: Device, len_bytes: u64) -> Buffer needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.buffer_new(d.raw, len_bytes))?
+    Buffer { raw }
+}
+
+pub fn Device.new_texture_2d(d: Device, format: PixelFormat, width: u64, height: u64, usage: u32) -> Texture needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.texture_new_2d(d.raw, format.to_raw(), width, height, usage))?
+    Texture { raw }
+}
+
+pub fn Device.new_event(d: Device) -> SharedEvent needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.event_new(d.raw))?
+    SharedEvent { raw }
+}
+
+pub fn Device.new_compiler(d: Device) -> Compiler needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.compiler_new(d.raw))?
+    Compiler { raw }
+}
+
+pub fn CommandQueue.add_residency_set(q: CommandQueue, s: ResidencySet) needs { MetalSys } {
+    MetalSys.command_queue_add_residency_set(q.raw, s.raw)
+}
+
+pub fn CommandQueue.remove_residency_set(q: CommandQueue, s: ResidencySet) needs { MetalSys } {
+    MetalSys.command_queue_remove_residency_set(q.raw, s.raw)
+}
+
+pub fn CommandQueue.commit(q: CommandQueue, cb: CommandBuffer) needs { MetalSys } {
+    MetalSys.command_queue_commit(q.raw, cb.raw)
+}
+
+pub fn CommandQueue.signal_event(q: CommandQueue, ev: SharedEvent, value: u64) needs { MetalSys } {
+    MetalSys.command_queue_signal_event(q.raw, ev.raw, value)
+}
+
+pub fn CommandQueue.wait_drawable_raw(q: CommandQueue, drawable_raw: u64) needs { MetalSys } {
+    MetalSys.command_queue_wait_drawable(q.raw, drawable_raw)
+}
+
+pub fn CommandQueue.signal_drawable_raw(q: CommandQueue, drawable_raw: u64) needs { MetalSys } {
+    MetalSys.command_queue_signal_drawable(q.raw, drawable_raw)
+}
+
+pub fn CommandQueue.release(move q: CommandQueue) needs { MetalSys } {
+    let CommandQueue { raw } = move q
+    MetalSys.release(raw)
+}
+
+pub fn CommandAllocator.reset(a: CommandAllocator) needs { MetalSys } {
+    MetalSys.command_allocator_reset(a.raw)
+}
+
+pub fn CommandAllocator.release(move a: CommandAllocator) needs { MetalSys } {
+    let CommandAllocator { raw } = move a
+    MetalSys.release(raw)
+}
+
+pub fn CommandBuffer.begin(cb: CommandBuffer, alloc: CommandAllocator) needs { MetalSys } {
+    MetalSys.command_buffer_begin(cb.raw, alloc.raw)
+}
+
+pub fn CommandBuffer.end(cb: CommandBuffer) needs { MetalSys } {
+    MetalSys.command_buffer_end(cb.raw)
+}
+
+pub fn CommandBuffer.release(move cb: CommandBuffer) needs { MetalSys } {
+    let CommandBuffer { raw } = move cb
+    MetalSys.release(raw)
+}
+
+pub fn CommandBuffer.begin_compute(cb: CommandBuffer) -> ComputeEncoder needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.compute_encoder_begin(cb.raw))?
+    ComputeEncoder { raw }
+}
+
+pub fn CommandBuffer.begin_render_raw(cb: CommandBuffer, target_raw: u64, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    let desc = RawRenderPassDesc {
+        target_texture: target_raw
+        load_action: load.to_raw()
+        store_action: store.to_raw()
+        clear
+    }
+    let raw = check_handle(MetalSys.render_encoder_begin(cb.raw, desc))?
+    RenderEncoder { raw }
+}
+
+pub fn CommandBuffer.begin_render(cb: CommandBuffer, target: Texture, load: LoadAction, store: StoreAction, clear: ClearColor) -> RenderEncoder needs { MetalSys } fails { MetalError } {
+    cb.begin_render_raw(target.raw, load, store, clear)?
+}
+
+pub fn ResidencySet.add_buffer(s: ResidencySet, b: Buffer) needs { MetalSys } {
+    MetalSys.residency_set_add(s.raw, b.raw)
+}
+
+pub fn ResidencySet.add_texture(s: ResidencySet, t: Texture) needs { MetalSys } {
+    MetalSys.residency_set_add(s.raw, t.raw)
+}
+
+pub fn ResidencySet.remove_buffer(s: ResidencySet, b: Buffer) needs { MetalSys } {
+    MetalSys.residency_set_remove(s.raw, b.raw)
+}
+
+pub fn ResidencySet.remove_texture(s: ResidencySet, t: Texture) needs { MetalSys } {
+    MetalSys.residency_set_remove(s.raw, t.raw)
+}
+
+pub fn ResidencySet.commit(s: ResidencySet) needs { MetalSys } {
+    MetalSys.residency_set_commit(s.raw)
+}
+
+pub fn ResidencySet.release(move s: ResidencySet) needs { MetalSys } {
+    let ResidencySet { raw } = move s
+    MetalSys.release(raw)
+}
+
+pub fn ArgumentTable.set_buffer(t: ArgumentTable, b: Buffer, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_address(t.raw, b.gpu_address(), index)
+}
+
+pub fn ArgumentTable.set_address(t: ArgumentTable, gpu_address: u64, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_address(t.raw, gpu_address, index)
+}
+
+pub fn ArgumentTable.set_texture(t: ArgumentTable, tex: Texture, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_texture(t.raw, tex.resource_id(), index)
+}
+
+pub fn ArgumentTable.release(move t: ArgumentTable) needs { MetalSys } {
+    let ArgumentTable { raw } = move t
+    MetalSys.release(raw)
+}
+
+pub fn Buffer.gpu_address(b: Buffer) -> u64 needs { MetalSys } {
+    MetalSys.buffer_gpu_address(b.raw)
+}
+
+pub fn Buffer.len(b: Buffer) -> u64 needs { MetalSys } {
+    MetalSys.buffer_length(b.raw)
+}
+
+pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { MetalSys } {
+    MetalSys.buffer_write(b.raw, offset, src, src.len())
+}
+
+pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { MetalSys } {
+    MetalSys.buffer_read(b.raw, offset, mut dst, dst.len())
+}
+
+pub fn Buffer.release(move b: Buffer) needs { MetalSys } {
+    let Buffer { raw } = move b
+    MetalSys.release(raw)
+}
+
+pub fn Texture.raw(t: Texture) -> u64 { t.raw }
+
+pub fn Texture.resource_id(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_resource_id(t.raw)
+}
+
+pub fn Texture.width(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_width(t.raw)
+}
+
+pub fn Texture.height(t: Texture) -> u64 needs { MetalSys } {
+    MetalSys.texture_height(t.raw)
+}
+
+pub fn Texture.read_rgba(t: Texture, mut dst: [u8], bytes_per_row: u64) needs { MetalSys } {
+    MetalSys.texture_read_rgba(t.raw, mut dst, bytes_per_row, t.width(), t.height())
+}
+
+pub fn Texture.release(move t: Texture) needs { MetalSys } {
+    let Texture { raw } = move t
+    MetalSys.release(raw)
+}
+
+pub fn SharedEvent.signaled_value(e: SharedEvent) -> u64 needs { MetalSys } {
+    MetalSys.event_signaled_value(e.raw)
+}
+
+pub fn SharedEvent.wait(e: SharedEvent, value: u64, timeout_ms: u64) -> bool needs { MetalSys } {
+    MetalSys.event_wait(e.raw, value, timeout_ms) != 0
+}
+
+pub fn SharedEvent.release(move e: SharedEvent) needs { MetalSys } {
+    let SharedEvent { raw } = move e
+    MetalSys.release(raw)
+}
+
+pub fn Compiler.new_library_source(c: Compiler, d: Device, src: str) -> Library needs { MetalSys } fails { MetalError } {
+    let bytes = std.bytes.of_str(src)
+    let raw = check_handle(MetalSys.library_new_source(c.raw, d.raw, bytes.view_of(), bytes.len()))?
+    Library { raw }
+}
+
+pub fn Compiler.new_library_data(d: Device, data: [u8]) -> Library needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.library_new_data(d.raw, data, data.len()))?
+    Library { raw }
+}
+
+pub fn Compiler.new_compute_pipeline(c: Compiler, lib: Library, fn_name: str) -> ComputePipeline needs { MetalSys } fails { MetalError } {
+    let bytes = std.bytes.of_str(fn_name)
+    let raw = check_handle(MetalSys.compute_pipeline_new(c.raw, lib.raw, bytes.view_of(), bytes.len()))?
+    ComputePipeline { raw }
+}
+
+pub fn Compiler.new_render_pipeline(c: Compiler, lib: Library, vs_name: str, fs_name: str, format: PixelFormat) -> RenderPipeline needs { MetalSys } fails { MetalError } {
+    let vs = std.bytes.of_str(vs_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = check_handle(MetalSys.render_pipeline_new(c.raw, lib.raw, vs.view_of(), vs.len(), fs.view_of(), fs.len(), format.to_raw()))?
+    RenderPipeline { raw }
+}
+
+pub fn Compiler.release(move c: Compiler) needs { MetalSys } {
+    let Compiler { raw } = move c
+    MetalSys.release(raw)
+}
+
+pub fn Library.release(move l: Library) needs { MetalSys } {
+    let Library { raw } = move l
+    MetalSys.release(raw)
+}
+
+pub fn ComputePipeline.release(move p: ComputePipeline) needs { MetalSys } {
+    let ComputePipeline { raw } = move p
+    MetalSys.release(raw)
+}
+
+pub fn RenderPipeline.release(move p: RenderPipeline) needs { MetalSys } {
+    let RenderPipeline { raw } = move p
+    MetalSys.release(raw)
+}
+
+pub fn ComputeEncoder.set_pipeline(e: ComputeEncoder, p: ComputePipeline) needs { MetalSys } {
+    MetalSys.compute_encoder_set_pipeline(e.raw, p.raw)
+}
+
+pub fn ComputeEncoder.set_arg_table(e: ComputeEncoder, t: ArgumentTable) needs { MetalSys } {
+    MetalSys.compute_encoder_set_arg_table(e.raw, t.raw)
+}
+
+pub fn ComputeEncoder.dispatch_threads(e: ComputeEncoder, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_dispatch_threads(e.raw, gx, gy, gz, tx, ty, tz)
+}
+
+pub fn ComputeEncoder.end(move e: ComputeEncoder) needs { MetalSys } {
+    let ComputeEncoder { raw } = move e
+    MetalSys.compute_encoder_end(raw)
+    MetalSys.release(raw)
+}
+
+pub fn RenderEncoder.set_pipeline(e: RenderEncoder, p: RenderPipeline) needs { MetalSys } {
+    MetalSys.render_encoder_set_pipeline(e.raw, p.raw)
+}
+
+pub fn RenderEncoder.set_viewport(e: RenderEncoder, vp: Viewport) needs { MetalSys } {
+    MetalSys.render_encoder_set_viewport(e.raw, vp)
+}
+
+pub fn RenderEncoder.set_vertex_arg_table(e: RenderEncoder, t: ArgumentTable) needs { MetalSys } {
+    MetalSys.render_encoder_set_vertex_arg_table(e.raw, t.raw)
+}
+
+pub fn RenderEncoder.set_fragment_arg_table(e: RenderEncoder, t: ArgumentTable) needs { MetalSys } {
+    MetalSys.render_encoder_set_fragment_arg_table(e.raw, t.raw)
+}
+
+pub fn RenderEncoder.draw(e: RenderEncoder, prim: PrimitiveType, vertex_start: u64, vertex_count: u64, instance_count: u64) needs { MetalSys } {
+    MetalSys.render_encoder_draw(e.raw, prim.to_raw(), vertex_start, vertex_count, instance_count)
+}
+
+pub fn RenderEncoder.end(move e: RenderEncoder) needs { MetalSys } {
+    let RenderEncoder { raw } = move e
+    MetalSys.render_encoder_end(raw)
+    MetalSys.release(raw)
+}

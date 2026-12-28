@@ -1,0 +1,73 @@
+// Linear Blood wrappers for the macOS AppKit and CAMetalLayer presentation shim.
+namespace metal_window
+
+pub extern service WindowSys {
+    fn window_new(width: u32, height: u32, @ptr title: [u8], title_len: u64, device_raw: u64) -> u64 = "bmw_window_new"
+    fn window_pump(win: u64) -> u32 = "bmw_window_pump"
+    fn window_next_drawable(win: u64) -> u64 = "bmw_window_next_drawable"
+    fn drawable_texture(drawable: u64) -> u64 = "bmw_drawable_texture"
+    fn drawable_present(drawable: u64) = "bmw_drawable_present"
+    fn drawable_release(drawable: u64) = "bmw_drawable_release"
+    fn window_width(win: u64) -> u64 = "bmw_window_width"
+    fn window_height(win: u64) -> u64 = "bmw_window_height"
+    fn window_set_title(win: u64, @ptr title: [u8], title_len: u64) = "bmw_window_set_title"
+    fn window_release(win: u64) = "bmw_window_release"
+}
+
+pub linear struct Window { priv raw: u64 }
+pub linear struct Drawable { priv raw: u64 }
+
+pub fn Window.open(width: u32, height: u32, title: str, device: metal.Device) -> Option<Window> needs { WindowSys } {
+    let bytes = std.bytes.of_str(title)
+    let raw = WindowSys.window_new(width, height, bytes.view_of(), bytes.len(), device.raw())
+    if raw == 0 {
+        return .None
+    }
+    .Some(Window { raw })
+}
+
+pub fn Window.pump(w: Window) -> bool needs { WindowSys } {
+    WindowSys.window_pump(w.raw) != 0
+}
+
+pub fn Window.next_drawable(w: Window) -> Option<Drawable> needs { WindowSys } {
+    let raw = WindowSys.window_next_drawable(w.raw)
+    if raw == 0 {
+        return .None
+    }
+    .Some(Drawable { raw })
+}
+
+pub fn Window.width(w: Window) -> u64 needs { WindowSys } {
+    WindowSys.window_width(w.raw)
+}
+
+pub fn Window.height(w: Window) -> u64 needs { WindowSys } {
+    WindowSys.window_height(w.raw)
+}
+
+pub fn Window.set_title(w: Window, title: str) needs { WindowSys } {
+    let bytes = std.bytes.of_str(title)
+    WindowSys.window_set_title(w.raw, bytes.view_of(), bytes.len())
+}
+
+pub fn Window.close(move w: Window) needs { WindowSys } {
+    let Window { raw } = move w
+    WindowSys.window_release(raw)
+}
+
+pub fn Drawable.raw(d: Drawable) -> u64 { d.raw }
+
+pub fn Drawable.texture_raw(d: Drawable) -> u64 needs { WindowSys } {
+    WindowSys.drawable_texture(d.raw)
+}
+
+pub fn Drawable.present(move d: Drawable) needs { WindowSys } {
+    let Drawable { raw } = move d
+    WindowSys.drawable_present(raw)
+}
+
+pub fn Drawable.discard(move d: Drawable) needs { WindowSys } {
+    let Drawable { raw } = move d
+    WindowSys.drawable_release(raw)
+}
