@@ -1,0 +1,768 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bloody-metal — Native Metal 4 bindings in Blood</title>
+  <meta name="description" content="Native Metal 4 (MTL4*) bindings for Blood 0.0.25 on Apple Silicon Macs (macOS 26+). 220 KB–482 KB binaries, linear GPU handles, zero-alloc frame loop, precompiled .metallib or runtime MSL compilation.">
+  <meta name="theme-color" content="#050304">
+  <link rel="canonical" href="https://amaecp.xyz/bloody-metal/">
+  <meta property="og:title" content="bloody-metal — Native Metal 4 bindings in Blood">
+  <meta property="og:description" content="220 KB–482 KB native Metal 4 binaries, compile-time linear GPU handles, @derive(abi.Metal), and 0 heap allocations per frame on Apple Silicon.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://amaecp.xyz/bloody-metal/">
+  <meta property="og:image" content="https://amaecp.xyz/bloody-metal/media/film_poster.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="bloody-metal — Native Metal 4 bindings in Blood">
+  <meta name="twitter:description" content="Direct MTL4* bindings for Blood on Apple Silicon — 220 KB–482 KB binaries, linear GPU handles, @derive(abi.Metal), and zero heap allocations per frame.">
+  <meta name="twitter:image" content="https://amaecp.xyz/bloody-metal/media/film_poster.png">
+  <link rel="icon" type="image/png" href="media/favicon.png">
+  <link rel="apple-touch-icon" href="media/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="bloody-metal home">
+        <img class="brand-icon" src="media/favicon.png" width="22" height="22" alt="" aria-hidden="true">
+        <span>bloody-metal</span>
+      </a>
+      <nav aria-label="Primary navigation">
+        <ul class="nav-links">
+          <li class="nav-hide-sm"><a href="#film">Film</a></li>
+          <li class="nav-hide-sm"><a href="#numbers">Numbers</a></li>
+          <li class="nav-hide-xs"><a href="#demos">Demos</a></li>
+          <li><a href="#explorer">Code</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a class="nav-gh" href="https://github.com/poise52/bloody-metal" target="_blank" rel="noopener">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Sticky Scroll-Driven Knockout Hero -->
+    <section class="hero" id="top" aria-label="Introduction">
+      <div class="hero-stage">
+        <div class="hero-backdrop" aria-hidden="true"></div>
+        <video class="hero-video" autoplay muted loop playsinline preload="auto" poster="media/film_poster.png" aria-hidden="true">
+          <source src="media/hero_bg.mp4" type="video/mp4">
+        </video>
+        <div class="hero-solid-veil" aria-hidden="true"></div>
+
+        <div class="knockout-mask" aria-hidden="true">
+          <p class="knockout-wordmark">
+            <span>BLOODY</span>
+            <span>METAL</span>
+          </p>
+        </div>
+
+        <div class="hero-floor-fade" aria-hidden="true"></div>
+
+        <div class="hero-content">
+          <div class="hero-content-inner">
+            <div>
+              <h1 class="hero-title">Native Metal 4 bindings, built directly in Blood.</h1>
+              <div class="hero-actions">
+                <a class="btn btn-primary" href="#install">Get started</a>
+                <a class="btn btn-secondary" href="https://github.com/poise52/bloody-metal" target="_blank" rel="noopener">View on GitHub</a>
+              </div>
+              <p class="hero-micro">220 KB–482 KB binaries · Apple Silicon · macOS 26+ · ProMotion 60–120 Hz · MIT.</p>
+            </div>
+            <a class="hero-scroll-cue" href="#film">
+              <span>Scroll to film</span>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. The Launch Film -->
+    <section class="film-section" id="film" aria-labelledby="film-heading">
+      <div class="wrap">
+        <h2 id="film-heading" class="sr-only">Launch film</h2>
+        <div class="film-frame">
+          <video class="film-video" controls playsinline preload="metadata" poster="media/film_poster.png" width="1920" height="1080">
+            <source src="media/launch_film.mp4" type="video/mp4">
+            Your browser cannot play inline MP4 video. You can <a class="text-link" href="media/launch_film.mp4">download launch_film.mp4</a> directly.
+          </video>
+        </div>
+        <div class="film-caption">
+          <p>Runs on Apple Silicon Macs (macOS 26+) with adaptive refresh pacing via <code>CAMetalDisplayLink</code> (60–120 Hz / ProMotion). Footage recorded on Apple M4.</p>
+          <a class="text-link" href="media/launch_film.mp4">Direct MP4</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Editorial Pitch -->
+    <section class="section" aria-labelledby="pitch-heading">
+      <div class="wrap">
+        <div class="pitch-inner">
+          <h2 id="pitch-heading" class="section-title">No runtime translator. No GC.</h2>
+          <div class="pitch-copy">
+            <p><code>bloody-metal</code> binds Apple&rsquo;s Metal 4 API (<code>MTL4CommandQueue</code>, <code>MTL4ArgumentTable</code>, <code>MTLResidencySet</code>, <code>MTL4Compiler</code>, fences, indirect draw/dispatch, mesh and tile shaders, BLAS/TLAS ray tracing, binary/static linking, <code>MTLHeap</code>, counters, zero-copy <code>Buffer</code>, and zero-copy <code>IOSurface</code>) through two minimal Objective-C ARC shims compiled at <code>-O3</code>. Every GPU resource is a Blood <code>linear struct</code>: the compiler refuses to let you forget a <code>release()</code>, so cleanup is deterministic via <code>defer</code> and <code>errdefer</code> with no garbage collector pausing your frame loop.</p>
+            <p>Shared host/device structs derive <code>@derive(abi.Metal)</code> to emit Metal Shading Language headers straight from your Blood <code>@repr(C)</code> definitions, and the <code>Gpu</code> effect service swaps <code>GpuLive</code> for pure-Blood <code>GpuStub</code> with zero FFI whenever tests run on Linux or a GPU-less CI runner.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Real Numbers -->
+    <section class="section" id="numbers" aria-labelledby="numbers-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="numbers-heading" class="section-title">Example measurements.</h2>
+          <p class="section-lead">Works on any Apple Silicon Mac running macOS 26+ with adaptive 60–120 Hz / ProMotion pacing via <code>CAMetalDisplayLink</code>. Numbers below are an example measurement on Apple M4 (100 Hz display, Blood 0.0.25).</p>
+        </div>
+
+        <table class="metrics-table" aria-label="Example measurements on Apple M4">
+          <tbody>
+            <tr>
+              <th scope="row">
+                Native binary size
+                <span class="metric-sub">All 6 standalone examples in <code>build/</code></span>
+              </th>
+              <td class="metric-detail">compute 220K · sdf_cards 256K · shader_playground 257K · mesh_or_rt 448K · triangle 448K · textured_cube 482K</td>
+              <td class="metric-val">220 KB – 482 KB</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                <code>shader_playground</code>
+                <span class="metric-sub">Example measurement · <code>1280×720</code> (100 Hz display)</span>
+              </th>
+              <td class="metric-detail">0.09 ms CPU · 0.89 ms GPU · adaptive CAMetalDisplayLink (60–120 Hz / ProMotion)</td>
+              <td class="metric-val">100 FPS</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                <code>mesh_or_rt</code> rosette
+                <span class="metric-sub"><code>MTL4MeshRenderPipeline</code> · <code>640×480</code></span>
+              </th>
+              <td class="metric-detail">1,609,875 ns · 38,637 ticks @ 24,000,000 Hz via <code>MTL4CounterHeap</code></td>
+              <td class="metric-val">1.61 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                <code>vec_add</code> compute
+                <span class="metric-sub">1,048,576 floats on Unified Memory</span>
+              </th>
+              <td class="metric-detail">3,431 µs end-to-end · last=1048576.5 verified on CPU</td>
+              <td class="metric-val">3.43 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                Heap allocations / frame
+                <span class="metric-sub">Compile-time checked <code>FrameRing</code> loop</span>
+              </th>
+              <td class="metric-detail">Verified by <code>@budget(max_heap_allocs: 0)</code></td>
+              <td class="metric-val">0</td>
+            </tr>
+            <tr>
+              <th scope="row">
+                Verification suite
+                <span class="metric-sub">Core Metal 4, TLAS, tile, linking, zero-copy, stub</span>
+              </th>
+              <td class="metric-detail">0 lint findings · 0 clang <code>-Wall -Wextra</code> warnings (macOS/iOS/tvOS/visionOS)</td>
+              <td class="metric-val">32 / 32</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p class="metrics-footnote">Example environment: Apple M4 (100 Hz display), macOS 27.2.1 (26B131), Blood 0.0.25 (<code>macos-arm64</code>), 24 MHz GPU timestamp frequency. Full logs live in <a class="text-link" href="https://github.com/poise52/bloody-metal/blob/main/docs/benchmarks.md" target="_blank" rel="noopener">docs/benchmarks.md</a>.</p>
+
+        <div class="cmp-block">
+          <h3 class="cmp-heading">4-language Metal 4 comparison</h3>
+          <p class="cmp-lead">Identical <code>vec_add.metallib</code> (<code>3,757 B</code>), triple-buffered <code>MTL4*</code> ring, and <code>MTL4CounterHeap</code> timing on Apple M4 — reproduce with <a class="text-link" href="https://github.com/poise52/bloody-metal/tree/main/bench" target="_blank" rel="noopener"><code>python3 bench/run.py</code></a>.</p>
+
+          <div class="cmp-scroll" role="region" aria-label="4-language Metal 4 benchmark comparison" tabindex="0">
+            <table class="cmp-table">
+              <thead>
+                <tr>
+                  <th scope="col">Metric</th>
+                  <th scope="col" class="col-blood">Blood <span class="th-sub">bloody-metal</span></th>
+                  <th scope="col">Obj-C <span class="th-sub">-O3</span></th>
+                  <th scope="col">Swift <span class="th-sub">-O</span></th>
+                  <th scope="col">Rust <span class="th-sub">objc2-metal 0.3.2 (LTO)</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Stripped binary</th>
+                  <td class="col-blood">283.2 KiB</td>
+                  <td>50.7 KiB</td>
+                  <td>72.9 KiB</td>
+                  <td>361.5 KiB</td>
+                </tr>
+                <tr>
+                  <th scope="row">Cold start <span class="row-sub">med, n=25</span></th>
+                  <td class="col-blood">40.09 ms</td>
+                  <td>39.87 ms</td>
+                  <td>39.26 ms</td>
+                  <td>39.89 ms</td>
+                </tr>
+                <tr>
+                  <th scope="row">CPU submit 1K <span class="row-sub">med</span></th>
+                  <td class="col-blood">2.63 µs</td>
+                  <td>2.54 µs</td>
+                  <td>2.58 µs</td>
+                  <td>2.46 µs</td>
+                </tr>
+                <tr>
+                  <th scope="row">CPU submit 1M <span class="row-sub">med</span></th>
+                  <td class="col-blood">4.50 µs</td>
+                  <td>4.33 µs</td>
+                  <td>4.50 µs</td>
+                  <td>4.33 µs</td>
+                </tr>
+                <tr>
+                  <th scope="row">GPU 1M <span class="row-sub">CounterHeap</span></th>
+                  <td class="col-blood">178.58 µs</td>
+                  <td>168.67 µs</td>
+                  <td>173.83 µs</td>
+                  <td>190.63 µs</td>
+                </tr>
+                <tr>
+                  <th scope="row">Peak RSS <span class="row-sub">bench</span></th>
+                  <td class="col-blood">21.39 MiB</td>
+                  <td>21.20 MiB</td>
+                  <td>21.36 MiB</td>
+                  <td>21.23 MiB</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p class="metrics-footnote">Same shared <code>vec_add.metallib</code>, <code>2,000</code>-slot <code>MTL4CounterHeap</code>, <code>tg=64</code>/<code>256</code>, measured with <code>blood 0.0.25</code>, <code>clang 21.0.0</code>, <code>swiftc 6.4.4</code>, and <code>rustc 1.98.1</code> (<code>lto=true</code>) on Apple M4, macOS 27.2.1. Blood is within <code>83 ns</code> of raw Obj-C on <code>1K</code> dispatch, tied Swift on <code>1M</code> dispatch, within <code>0.19 MiB</code> RSS of Obj-C after zero-copy (<code>-12 MiB</code>), compiles <code>1.28×</code> smaller stripped (<code>1.55×</code> unstripped) than Rust LTO <code>objc2-metal</code>, and keeps <code>0</code> <code>unsafe</code> blocks in app code (vs <code>19</code> in Rust). Source &amp; harness: <a class="text-link" href="https://github.com/poise52/bloody-metal/tree/main/bench" target="_blank" rel="noopener">bench/</a>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Asymmetric Feature Showcase -->
+    <section class="section demos-section" id="demos" aria-labelledby="demos-heading">
+      <div class="wrap section-head">
+        <h2 id="demos-heading" class="section-title">Six working examples.</h2>
+        <p class="section-lead">Unretouched frames captured straight from Metal 4 on Apple M4.</p>
+      </div>
+
+      <div class="wrap">
+        <div class="demo-list">
+          <article class="demo-row">
+            <div class="demo-meta">
+              <h3 class="demo-title">shader playground</h3>
+              <p class="demo-desc">Interactive live Metal 4 fragment playground driven by mouse drag, scroll zoom, keyboard mode switching, HiDPI resize handling, and triple-buffered GPU feedback timing in the window title HUD.</p>
+              <p class="demo-spec">100 FPS (Apple M4, 100 Hz) · 0.09 ms CPU · 0.89 ms GPU · 257 KB</p>
+            </div>
+            <figure class="demo-shot">
+              <img src="media/shader_playground.png" width="1280" height="752" loading="lazy" alt="shader_playground window running live procedural Metal 4 shaders at 100 FPS with 0.09 ms CPU and 0.89 ms GPU in the title bar">
+            </figure>
+          </article>
+
+          <article class="demo-row">
+            <div class="demo-meta">
+              <h3 class="demo-title">sdf cards</h3>
+              <p class="demo-desc">Animated rounded-box signed distance fields with analytic Gaussian error-function shadows, rendered full-screen through <code>CAMetalDisplayLink</code> (60–120 Hz / ProMotion) and a triple-buffered <code>FrameRing</code>.</p>
+              <p class="demo-spec">99 FPS (Apple M4, 100 Hz) · 1280×720 · 256 KB binary</p>
+            </div>
+            <figure class="demo-shot">
+              <img src="media/sdf_cards.png" width="1280" height="752" loading="lazy" alt="sdf_cards live Metal 4 window showing layered rounded cards with soft analytic Gaussian shadows running at 99 FPS">
+            </figure>
+          </article>
+
+          <article class="demo-row">
+            <div class="demo-meta">
+              <h3 class="demo-title">mesh shaders</h3>
+              <p class="demo-desc">Object and mesh shader pipeline (<code>MTL4MeshRenderPipeline</code>) emitting a 16-petal faceted rosette directly on the GPU without vertex buffers, timed on-device with <code>MTL4CounterHeap</code>.</p>
+              <p class="demo-spec">1.61 ms GPU · 38,637 ticks @ 24 MHz · 448 KB binary</p>
+            </div>
+            <figure class="demo-shot">
+              <img src="media/mesh_or_rt.png" width="640" height="480" loading="lazy" alt="16-petal faceted procedural rosette rendered by an MTL4 object and mesh shader pipeline">
+            </figure>
+          </article>
+
+          <article class="demo-row">
+            <div class="demo-meta">
+              <h3 class="demo-title">textured cube</h3>
+              <p class="demo-desc">Offscreen lit 3D checkerboard cube using depth testing (<code>Depth32Float</code>), indexed <code>u16</code> draws, linear sampler state, and uniforms emitted from Blood via <code>@derive(abi.Metal)</code>.</p>
+              <p class="demo-spec">640×480 PNG · Depth32Float · 482 KB binary</p>
+            </div>
+            <figure class="demo-shot">
+              <img src="media/textured_cube.png" width="640" height="480" loading="lazy" alt="Lit 3D checkerboard textured cube rendered offscreen with depth buffer and Metal 4 sampler">
+            </figure>
+          </article>
+
+          <article class="demo-row">
+            <div class="demo-meta">
+              <h3 class="demo-title">compute + triangle</h3>
+              <p class="demo-desc">Headless Metal 4 baseline: <code>compute</code> adds 1,048,576 floats over Unified Memory in 3.43 ms inside a 220 KB binary; <code>triangle</code> renders offscreen and encodes <code>triangle.png</code> via <code>pkg/image</code>.</p>
+              <p class="demo-spec">vec_add 3.43 ms (220 KB) · triangle (448 KB)</p>
+            </div>
+            <figure class="demo-shot">
+              <img src="media/triangle.png" width="640" height="480" loading="lazy" alt="Offscreen Metal 4 RGB triangle rendered to 640 by 480 PNG">
+            </figure>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Interactive Code & Output Explorer -->
+    <section class="section" id="explorer" aria-labelledby="explorer-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="explorer-heading" class="section-title">Inspect the API.</h2>
+          <p class="section-lead">Real Blood code from <code>metal/</code> and <code>examples/</code> paired with its captured Metal 4 output.</p>
+        </div>
+
+        <div class="explorer-tabs" role="tablist" aria-label="Code examples">
+          <button class="explorer-tab" role="tab" type="button" id="tab-linear" aria-controls="panel-linear" aria-selected="true" tabindex="0">linear handles</button>
+          <button class="explorer-tab" role="tab" type="button" id="tab-abi" aria-controls="panel-abi" aria-selected="false" tabindex="-1">abi.Metal</button>
+          <button class="explorer-tab" role="tab" type="button" id="tab-ring" aria-controls="panel-ring" aria-selected="false" tabindex="-1">FrameRing</button>
+          <button class="explorer-tab" role="tab" type="button" id="tab-mesh" aria-controls="panel-mesh" aria-selected="false" tabindex="-1">Mesh shader</button>
+          <button class="explorer-tab" role="tab" type="button" id="tab-stub" aria-controls="panel-stub" aria-selected="false" tabindex="-1">GpuStub</button>
+        </div>
+
+        <div class="explorer-panels">
+          <!-- Panel 1: linear handles -->
+          <div class="explorer-panel" role="tabpanel" id="panel-linear" aria-labelledby="tab-linear">
+            <div class="code-block">
+              <div class="code-bar">
+                <span class="code-path">examples/triangle/triangle.blood</span>
+                <button class="copy-btn" type="button" data-copy-target="code-linear">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <pre class="code-pre"><code id="code-linear"><span class="tok-kw">let</span> dev = metal.<span class="tok-type">Device</span>.default()?
+<span class="tok-kw">defer</span> dev.release()
+<span class="tok-kw">let</span> queue = dev.new_command_queue()?
+<span class="tok-kw">defer</span> queue.release()
+<span class="tok-kw">let</span> ring = dev.new_frame_ring()?
+<span class="tok-kw">defer</span> ring.release()
+<span class="tok-kw">let</span> rs = dev.new_residency_set()?
+<span class="tok-kw">defer</span> rs.release()
+<span class="tok-kw">let</span> comp = dev.new_compiler()?
+<span class="tok-kw">defer</span> comp.release()
+<span class="tok-kw">let</span> lib = comp.new_library_source(dev, msl)?
+<span class="tok-kw">defer</span> lib.release()
+<span class="tok-kw">let</span> pso = comp.new_render_pipeline(lib, <span class="tok-str">"vs_main"</span>, <span class="tok-str">"fs_main"</span>, .Rgba8Unorm)?
+<span class="tok-kw">defer</span> pso.release()
+<span class="tok-kw">let</span> tex = dev.new_texture_2d(
+    .Rgba8Unorm, w, h,
+    metal.USAGE_RENDER_TARGET | metal.USAGE_SHADER_READ
+)?
+<span class="tok-kw">defer</span> tex.release()
+
+rs.add_texture(tex)
+rs.commit()
+queue.add_residency_set(rs)
+
+ring.begin()?
+<span class="tok-kw">let</span> enc = ring.begin_render(tex.view(), .Clear, .Store, clear)?
+enc.set_pipeline(pso)
+enc.set_viewport(vp)
+enc.draw(.Triangle, <span class="tok-num">0</span>, <span class="tok-num">3</span>, <span class="tok-num">1</span>)
+enc.end()
+ring.commit(queue)
+<span class="tok-kw">assert</span> ring.wait_idle(<span class="tok-num">5000</span>)</code></pre>
+            </div>
+            <div class="explorer-preview">
+              <figure class="preview-frame">
+                <img src="media/triangle.png" width="640" height="480" loading="lazy" alt="Offscreen Metal 4 triangle output">
+              </figure>
+              <p class="preview-caption">Every handle is declared <code>pub linear struct</code> in <code>metal/metal.blood</code>. Forgetting <code>defer *.release()</code> or <code>enc.end()</code> is a compile error, not a GPU memory leak.</p>
+              <p class="preview-note">binary: 448 KB · 640×480 RGB PNG</p>
+            </div>
+          </div>
+
+          <!-- Panel 2: abi.Metal -->
+          <div class="explorer-panel" role="tabpanel" id="panel-abi" aria-labelledby="tab-abi" hidden>
+            <div class="code-block">
+              <div class="code-bar">
+                <span class="code-path">examples/textured_cube/textured_cube.blood</span>
+                <button class="copy-btn" type="button" data-copy-target="code-abi">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <pre class="code-pre"><code id="code-abi"><span class="tok-attr">@repr(C)</span>
+<span class="tok-attr">@derive(abi.Metal, Copy)</span>
+<span class="tok-kw">priv struct</span> <span class="tok-type">CubeUniforms</span> {
+    angle: <span class="tok-type">f32</span>
+    aspect: <span class="tok-type">f32</span>
+    pad0: <span class="tok-type">f32</span>
+    pad1: <span class="tok-type">f32</span>
+}
+
+<span class="tok-kw">let</span> header = abi.metal_header([
+    abi.<span class="tok-type">Metal</span>.metal_decl(<span class="tok-type">Option</span>&lt;<span class="tok-type">CubeUniforms</span>&gt;.None)
+])
+<span class="tok-kw">let</span> msl = <span class="tok-str">"$header\n$body"</span>
+
+<span class="tok-kw">let</span> pdesc = metal.<span class="tok-type">RenderPipelineDesc</span>.simple(.Rgba8Unorm)
+    .blend(.None)
+    .depth(.Depth32Float)
+    .vertex_stride(<span class="tok-num">32</span>)
+    .vertex_attr(<span class="tok-num">0</span>, .Float3, <span class="tok-num">0</span>)
+    .vertex_attr(<span class="tok-num">1</span>, .Float3, <span class="tok-num">12</span>)
+    .vertex_attr(<span class="tok-num">2</span>, .Float2, <span class="tok-num">24</span>)
+<span class="tok-kw">let</span> pso = comp.new_render_pipeline_desc(lib, <span class="tok-str">"vs_cube"</span>, <span class="tok-str">"fs_cube"</span>, pdesc)?
+<span class="tok-kw">defer</span> pso.release()</code></pre>
+            </div>
+            <div class="explorer-preview">
+              <figure class="preview-frame">
+                <img src="media/textured_cube.png" width="640" height="480" loading="lazy" alt="Offscreen textured 3D cube driven by abi.Metal uniforms">
+              </figure>
+              <p class="preview-caption">Uniform struct layouts stay in one place. <code>abi.metal_header</code> emits the exact MSL declaration from your Blood <code>@repr(C)</code> definition before runtime shader compilation.</p>
+              <p class="preview-note">binary: 482 KB · Depth32Float + indexed u16</p>
+            </div>
+          </div>
+
+          <!-- Panel 3: FrameRing -->
+          <div class="explorer-panel" role="tabpanel" id="panel-ring" aria-labelledby="tab-ring" hidden>
+            <div class="code-block">
+              <div class="code-bar">
+                <span class="code-path">metal/metal_tests.blood</span>
+                <button class="copy-btn" type="button" data-copy-target="code-ring">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <pre class="code-pre"><code id="code-ring"><span class="tok-kw">priv fn</span> submit_tint_frame(
+    <span class="tok-kw">mut</span> ring: <span class="tok-type">FrameRing</span>, queue: <span class="tok-type">CommandQueue</span>,
+    tex: <span class="tok-type">Texture</span>, pso: <span class="tok-type">RenderPipeline</span>, tbl: <span class="tok-type">ArgumentTable</span>,
+    vp: <span class="tok-type">Viewport</span>, clear: <span class="tok-type">ClearColor</span>
+) <span class="tok-kw">needs</span> { <span class="tok-type">MetalSys</span> } <span class="tok-kw">fails</span> { <span class="tok-type">MetalError</span> } {
+    ring.begin()?
+    <span class="tok-kw">let</span> enc = ring.begin_render(tex.view(), .Clear, .Store, clear)?
+    enc.set_pipeline(pso)
+    enc.set_viewport(vp)
+    enc.set_fragment_arg_table(tbl)
+    enc.draw(.Triangle, <span class="tok-num">0</span>, <span class="tok-num">3</span>, <span class="tok-num">1</span>)
+    enc.end()
+    ring.commit(queue)
+}
+
+<span class="tok-attr">@budget(max_heap_allocs: 0)</span>
+<span class="tok-kw">priv fn</span> run_zero_alloc_frames(
+    <span class="tok-kw">mut</span> ring: <span class="tok-type">FrameRing</span>, queue: <span class="tok-type">CommandQueue</span>,
+    tex: <span class="tok-type">Texture</span>, pso: <span class="tok-type">RenderPipeline</span>, tbl: <span class="tok-type">ArgumentTable</span>,
+    vp: <span class="tok-type">Viewport</span>, clear: <span class="tok-type">ClearColor</span>, frames: <span class="tok-type">u64</span>
+) <span class="tok-kw">needs</span> { <span class="tok-type">MetalSys</span> } <span class="tok-kw">fails</span> { <span class="tok-type">MetalError</span> } {
+    <span class="tok-kw">for</span> _ <span class="tok-kw">in</span> <span class="tok-num">0</span>..frames {
+        submit_tint_frame(<span class="tok-kw">mut</span> ring, queue, tex, pso, tbl, vp, clear)?
+    }
+}</code></pre>
+            </div>
+            <div class="explorer-preview">
+              <figure class="preview-frame">
+                <img src="media/sdf_cards.png" width="1280" height="752" loading="lazy" alt="Triple-buffered SDF cards live window running at 99 FPS">
+              </figure>
+              <p class="preview-caption"><code>FrameRing</code> rotates three pre-allocated <code>MTL4CommandAllocator</code> and <code>MTL4CommandBuffer</code> pairs synchronized by a single <code>MTLSharedEvent</code>, enforced at zero heap allocations per frame.</p>
+              <p class="preview-note">@budget(max_heap_allocs: 0) · 99 FPS example (Apple M4, 100 Hz)</p>
+            </div>
+          </div>
+
+          <!-- Panel 4: Mesh shader -->
+          <div class="explorer-panel" role="tabpanel" id="panel-mesh" aria-labelledby="tab-mesh" hidden>
+            <div class="code-block">
+              <div class="code-bar">
+                <span class="code-path">examples/mesh_or_rt/mesh_or_rt.blood</span>
+                <button class="copy-btn" type="button" data-copy-target="code-mesh">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <pre class="code-pre"><code id="code-mesh"><span class="tok-kw">let</span> dev = metal.<span class="tok-type">Device</span>.default()?
+<span class="tok-kw">defer</span> dev.release()
+<span class="tok-kw">let</span> comp = dev.new_compiler()?
+<span class="tok-kw">defer</span> comp.release()
+<span class="tok-kw">let</span> lib = comp.new_library_source(dev, msl)?
+<span class="tok-kw">defer</span> lib.release()
+
+<span class="tok-kw">let</span> desc = metal.<span class="tok-type">MeshPipelineDesc</span> {
+    format: .Rgba8Unorm
+    max_object_threads: <span class="tok-num">1</span>
+    max_mesh_threads: <span class="tok-num">4</span>
+    payload_length: <span class="tok-num">16</span>
+}
+<span class="tok-kw">let</span> pso = comp.new_mesh_pipeline(
+    lib, <span class="tok-str">"obj_main"</span>, <span class="tok-str">"mesh_main"</span>, <span class="tok-str">"fs_mesh"</span>, desc
+)?
+<span class="tok-kw">defer</span> pso.release()
+
+<span class="tok-cmt">// Object + mesh stages emit 16 faceted petals directly on GPU</span>
+<span class="tok-cmt">// Timed on Apple M4 with MTL4CounterHeap @ 24,000,000 Hz</span></code></pre>
+            </div>
+            <div class="explorer-preview">
+              <figure class="preview-frame">
+                <img src="media/mesh_or_rt.png" width="640" height="480" loading="lazy" alt="16-petal faceted rosette rendered via Metal 4 object and mesh shader pipeline">
+              </figure>
+              <p class="preview-caption"><code>metal/v4.blood</code> exposes flagship Metal 4 features: <code>MTL4MeshRenderPipeline</code>, tile shaders, BLAS/TLAS ray tracing with refit &amp; compaction, binary/static linking, <code>MTLHeap</code>, <code>MTL4CompilerTask</code>, <code>MTL4Archive</code>, specialized function constants, <code>MTL4CounterHeap</code>, and zero-copy <code>IOSurface</code>.</p>
+              <p class="preview-note">1.61 ms GPU · 38,637 ticks @ 24 MHz</p>
+            </div>
+          </div>
+
+          <!-- Panel 5: GpuStub -->
+          <div class="explorer-panel" role="tabpanel" id="panel-stub" aria-labelledby="tab-stub" hidden>
+            <div class="code-block">
+              <div class="code-bar">
+                <span class="code-path">metal/gpu_service.blood · metal/gpu_service_tests.blood</span>
+                <button class="copy-btn" type="button" data-copy-target="code-stub">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <pre class="code-pre"><code id="code-stub"><span class="tok-kw">pub service</span> <span class="tok-type">Gpu</span> {
+    <span class="tok-kw">fn</span> supports_metal4() -> <span class="tok-type">bool</span>
+    <span class="tok-kw">fn</span> device_name() -> <span class="tok-type">str</span>
+    <span class="tok-kw">fn</span> timestamp_frequency() -> <span class="tok-type">u64</span>
+    <span class="tok-kw">fn</span> vec_add(a: [<span class="tok-type">f32</span>], b: [<span class="tok-type">f32</span>]) -> <span class="tok-type">Vec</span>&lt;<span class="tok-type">f32</span>&gt; <span class="tok-kw">fails</span> { <span class="tok-type">MetalError</span> }
+}
+
+<span class="tok-kw">pub layer</span> <span class="tok-type">GpuStub</span>: <span class="tok-type">Gpu</span> {
+    <span class="tok-kw">fn</span> supports_metal4() -> <span class="tok-type">bool</span> { <span class="tok-kw">false</span> }
+    <span class="tok-kw">fn</span> device_name() -> <span class="tok-type">str</span> { <span class="tok-str">"stub-gpu"</span> }
+    <span class="tok-kw">fn</span> timestamp_frequency() -> <span class="tok-type">u64</span> { <span class="tok-num">1_000_000_000</span> }
+
+    <span class="tok-kw">fn</span> vec_add(a: [<span class="tok-type">f32</span>], b: [<span class="tok-type">f32</span>]) -> <span class="tok-type">Vec</span>&lt;<span class="tok-type">f32</span>&gt; <span class="tok-kw">fails</span> { <span class="tok-type">MetalError</span> } {
+        <span class="tok-kw">if</span> a.len() != b.len() {
+            <span class="tok-kw">fail</span> <span class="tok-type">MetalError</span> { kind: .ValidationFailed, detail: <span class="tok-str">"vec_add slice lengths differ"</span> }
+        }
+        <span class="tok-kw">let</span> out = <span class="tok-type">Vec</span>.with_capacity&lt;<span class="tok-type">f32</span>&gt;(a.len())
+        <span class="tok-kw">for</span> i <span class="tok-kw">in</span> <span class="tok-num">0</span>..a.len() { out.push(a[i] + b[i]) }
+        out
+    }
+}
+
+<span class="tok-kw">test</span> <span class="tok-str">"GpuStub runs pure without Metal or FFI"</span> {
+    <span class="tok-kw">provide</span> { <span class="tok-type">GpuStub</span> } {
+        <span class="tok-kw">assert</span> !<span class="tok-type">Gpu</span>.supports_metal4()
+        <span class="tok-kw">assert</span> <span class="tok-type">Gpu</span>.device_name() == <span class="tok-str">"stub-gpu"</span>
+        check_vec_add_service()?
+    }
+}</code></pre>
+            </div>
+            <div class="explorer-preview">
+              <figure class="preview-frame">
+                <img src="media/shader_playground.png" width="1280" height="752" loading="lazy" alt="shader_playground live output running with Metal 4 on Apple Silicon">
+              </figure>
+              <p class="preview-caption">Swap <code>provide { GpuLive }</code> on Apple Silicon for <code>provide { GpuStub }</code> in pure Blood. Your service logic and error paths test identically without Metal or FFI.</p>
+              <p class="preview-note">0 FFI calls · runs on Linux &amp; GPU-less CI</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Install (4 sequential hairline steps) -->
+    <section class="section" id="install" aria-labelledby="install-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="install-heading" class="section-title">Up and rendering in four steps.</h2>
+          <p class="section-lead">Add <code>metal</code> with <code>allow_ffi: true</code>, fetch, test, and launch a live Metal 4 window.</p>
+        </div>
+
+        <ol class="install-list">
+          <li class="install-step">
+            <span class="step-num" aria-hidden="true">01</span>
+            <div class="step-body">
+              <h3 class="step-title">Add the dependency</h3>
+              <p class="step-desc">Declare <code>metal</code> (and <code>abi</code> for <code>@derive(abi.Metal)</code>) in your <code>package.blood</code>. For windowed apps, add <code>metal_window</code> with <code>path: "metal_window"</code> and <code>allow_ffi: true</code>.</p>
+              <div class="code-block step-code">
+                <div class="code-bar">
+                  <span class="code-path">package.blood</span>
+                  <button class="copy-btn" type="button" data-copy-target="install-1">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                    <span class="copy-label">Copy</span>
+                  </button>
+                </div>
+                <pre class="code-pre"><code id="install-1">deps: [
+    <span class="tok-type">Dep</span> { name: <span class="tok-str">"abi"</span>, source: .Blood }
+    <span class="tok-type">Dep</span> {
+        name: <span class="tok-str">"metal"</span>
+        source: .Git {
+            url: <span class="tok-str">"https://github.com/poise52/bloody-metal.git"</span>
+            branch: <span class="tok-str">"main"</span>
+            path: <span class="tok-str">"metal"</span>
+        }
+        allow_ffi: <span class="tok-kw">true</span>
+    }
+]</code></pre>
+              </div>
+            </div>
+          </li>
+
+          <li class="install-step">
+            <span class="step-num" aria-hidden="true">02</span>
+            <div class="step-body">
+              <h3 class="step-title">Fetch packages</h3>
+              <p class="step-desc">Pull <code>bloody-metal</code> and its transitive dependencies into your workspace lockfile.</p>
+              <div class="code-block step-code">
+                <div class="code-bar">
+                  <span class="code-path">shell</span>
+                  <button class="copy-btn" type="button" data-copy-target="install-2">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                    <span class="copy-label">Copy</span>
+                  </button>
+                </div>
+                <pre class="code-pre"><code id="install-2">blood pkg fetch</code></pre>
+              </div>
+            </div>
+          </li>
+
+          <li class="install-step">
+            <span class="step-num" aria-hidden="true">03</span>
+            <div class="step-body">
+              <h3 class="step-title">Check, lint, and run tests</h3>
+              <p class="step-desc">Verify all 32 headless Metal 4, TLAS, tile, linking, zero-copy, <code>@budget(max_heap_allocs: 0)</code>, and <code>GpuStub</code> tests pass with 0 lint findings.</p>
+              <div class="code-block step-code">
+                <div class="code-bar">
+                  <span class="code-path">shell</span>
+                  <button class="copy-btn" type="button" data-copy-target="install-3">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                    <span class="copy-label">Copy</span>
+                  </button>
+                </div>
+                <pre class="code-pre"><code id="install-3">blood check &amp;&amp; blood lint &amp;&amp; blood test</code></pre>
+              </div>
+            </div>
+          </li>
+
+          <li class="install-step">
+            <span class="step-num" aria-hidden="true">04</span>
+            <div class="step-body">
+              <h3 class="step-title">Launch the interactive playground</h3>
+              <p class="step-desc">Compiles to a 257 KB native Apple Silicon binary and opens a live <code>CAMetalDisplayLink</code> window with CPU/GPU timing in the title bar.</p>
+              <div class="code-block step-code">
+                <div class="code-bar">
+                  <span class="code-path">shell</span>
+                  <button class="copy-btn" type="button" data-copy-target="install-4">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" stroke="currentColor" stroke-width="1.4"/></svg>
+                    <span class="copy-label">Copy</span>
+                  </button>
+                </div>
+                <pre class="code-pre"><code id="install-4">blood run example_shader_playground.main</code></pre>
+              </div>
+            </div>
+          </li>
+        </ol>
+
+        <aside class="warn" aria-label="Requirements note">
+          <p class="warn-label">Requirements &amp; pre-alpha note</p>
+          <p>Targets any Apple Silicon Mac running macOS <code>26.0+</code> (with adaptive 60–120 Hz / ProMotion display pacing via <code>CAMetalDisplayLink</code>), Blood <code>0.0.25</code> (pre-alpha), and Xcode Command Line Tools. Supports both precompiled <code>.metallib</code> archives and runtime MSL compilation — no <code>MetalToolchain</code> required.</p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 8. FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="faq-heading" class="section-title">Questions.</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span>Why Metal 4 instead of Metal 3?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p>Metal 4 replaces per-frame implicit command retention and ad-hoc bindings with explicit <code>MTL4CommandAllocator</code>, <code>MTL4CommandBuffer</code>, <code>MTL4ArgumentTable</code>, and <code>MTLResidencySet</code> lifecycles. That model maps cleanly onto Blood&rsquo;s <code>linear struct</code> ownership and triple-buffered <code>FrameRing</code> with zero heap allocations per frame.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>How are shaders compiled (<code>.metallib</code> vs runtime MSL)?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p><code>bloody-metal</code> supports both precompiled <code>.metallib</code> archives and runtime MSL compilation via <code>MTL4Compiler.new_library_source</code> (plus async compilation with <code>MTL4CompilerTask</code>), paired with <code>@derive(abi.Metal)</code> for host/device struct headers — so no <code>MetalToolchain</code> install is required. You only need macOS Xcode Command Line Tools frameworks (<code>Metal</code>, <code>Foundation</code>, <code>QuartzCore</code>, <code>AppKit</code>, <code>IOSurface</code>, <code>CoreFoundation</code>).</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>What happens on Linux or GPU-less CI runners?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p><code>metal/gpu_service.blood</code> defines the <code>Gpu</code> effect service with two layers: <code>GpuLive</code> (real Apple Silicon Metal 4) and <code>GpuStub</code> (pure Blood, zero FFI). Business logic written against <code>needs { Gpu }</code> runs and passes unit tests without a Metal GPU. Hardware tests require an Apple Silicon macOS 26+ host.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>What are the macOS 27.2.1 ML pipeline and serializer quirks?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p>On Apple M4 (macOS <code>27.2.1</code>), <code>MTLTensor</code> creation and <code>MTL4CommandBuffer.machineLearningCommandEncoder</code> work, but <code>newMachineLearningPipelineStateWithDescriptor:error:</code> throws <code>NSInvalidArgumentException</code> when given a standard MSL <code>_MTLLibrary</code>. The Objective-C shim guards this with <code>respondsToSelector:</code> + <code>@try/@catch</code> and returns <code>MetalErrorKind.ValidationFailed</code>.</p>
+              <p>For pipeline archiving, pass <code>SERIALIZER_CAPTURE_BINARIES</code> (<code>2</code>) for binary archives and <code>SERIALIZER_CAPTURE_DESCRIPTORS</code> (<code>1</code>) for pipeline scripts separately. Combining both flags fails on macOS <code>27.2.1</code> with <code>NO</code> / <code>err=nil</code>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Do iOS, tvOS, visionOS, or <code>iPhoneSimulator</code> work?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p>The Objective-C shims compile cleanly with 0 warnings for <code>macos</code>, <code>iphoneos</code>, <code>appletvos</code>, and <code>xros</code> (<code>27.3</code> SDKs). <code>iPhoneSimulator27.3.sdk</code> omits <code>MTLGPUFamilyMetal4</code> and <code>MTL4*</code> declarations, and <code>watchos</code> has no Metal/IOSurface support. Currently <code>metal/package.blood</code> declares the verified <code>ffi.macos</code> link block only.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>What license is <code>bloody-metal</code> published under?</span>
+              <span class="faq-toggle" aria-hidden="true"></span>
+            </summary>
+            <div class="faq-answer">
+              <p>MIT License. Use it in open-source or commercial Blood projects on Apple Silicon.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9. Closing CTA -->
+    <section class="section cta-section" aria-labelledby="cta-heading">
+      <div class="wrap cta-inner">
+        <h2 id="cta-heading" class="cta-title">Write Metal 4 directly.</h2>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="#install">Get started</a>
+          <a class="btn btn-secondary" href="https://github.com/poise52/bloody-metal" target="_blank" rel="noopener">View on GitHub</a>
+          <a class="btn btn-secondary" href="https://github.com/poise52/bloody-metal/blob/main/docs/benchmarks.md" target="_blank" rel="noopener">Read benchmarks</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p class="footer-meta">bloody-metal · MIT License · Blood 0.0.25</p>
+      <ul class="footer-links">
+        <li><a href="https://github.com/poise52/bloody-metal" target="_blank" rel="noopener">GitHub</a></li>
+        <li><a href="https://github.com/poise52/bloody-metal/releases/tag/v1.0.0" target="_blank" rel="noopener">v1.0.0</a></li>
+        <li><a href="https://blood.so/project/poise52--bloody-metal/" target="_blank" rel="noopener">blood.so</a></li>
+        <li><a href="https://github.com/poise52/bloody-metal/blob/main/docs/benchmarks.md" target="_blank" rel="noopener">Benchmarks</a></li>
+        <li><a href="https://github.com/poise52/bloody-metal/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+        <li><a href="https://github.com/poise52/bloody-metal/blob/main/README.md" target="_blank" rel="noopener">README (EN)</a></li>
+        <li><a href="https://github.com/poise52/bloody-metal/blob/main/lang/README.ru.md" target="_blank" rel="noopener">README (RU)</a></li>
+        <li><a href="llms.txt">llms.txt</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <div id="copy-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <script src="app.js" defer></script>
+</body>
+</html>

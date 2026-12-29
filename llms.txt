@@ -1,0 +1,54 @@
+# bloody-metal
+
+> Native Metal 4 (`MTL4*`) bindings for Blood (`0.0.25`) on Apple Silicon Macs (macOS 26+) with adaptive 60–120 Hz / ProMotion pacing via `CAMetalDisplayLink`: 220 KB–482 KB native binaries, compile-time `linear struct` GPU handles, zero-alloc triple-buffered `FrameRing`, zero-copy `Buffer`, TLAS/tile/linking/`MTLHeap`, and support for both precompiled `.metallib` archives and runtime MSL compilation — no `MetalToolchain` required.
+
+## Core Facts
+
+- Repository: https://github.com/poise52/bloody-metal
+- Package index: https://blood.so/project/poise52--bloody-metal/
+- Release: https://github.com/poise52/bloody-metal/releases/tag/v1.0.0
+- License: MIT
+- Requirements: Apple Silicon Mac running macOS 26.0+ (adaptive 60–120 Hz / ProMotion via `CAMetalDisplayLink`), Blood 0.0.25, Xcode Command Line Tools (supports both precompiled `.metallib` archives and runtime MSL compilation — no `MetalToolchain` required).
+- Example measurement environment: Apple M4 (100 Hz display), macOS 27.2.1 (26B131), Blood 0.0.25 (`macos-arm64`), timestamp frequency 24,000,000 Hz.
+
+## Example Measurements (Apple M4, 100 Hz display)
+
+- Native binary sizes (`build/`): `compute` 220K, `sdf_cards` 256K, `shader_playground` 257K, `mesh_or_rt` 448K, `triangle` 448K, `textured_cube` 482K.
+- `example_shader_playground.main` (1280x720 live window): 100 FPS, 0.09 ms CPU, 0.89 ms GPU.
+- `example_sdf_cards.main` (1280x720 live window): 99 FPS.
+- `example_mesh_or_rt.main` (640x480 object+mesh rosette): 1,609,875 ns GPU (38,637 ticks @ 24,000,000 Hz via `MTL4CounterHeap`).
+- `example_compute.main` (`vec_add`, 1,048,576 floats): 3,431 us, `last=1048576.5`.
+- Heap allocations per frame: 0 (`@budget(max_heap_allocs: 0)` verified on `FrameRing`).
+- Tests and checks: 32/32 passed, 0 lint findings, 0 clang `-Wall -Wextra` warnings (`macosx`, `iphoneos`, `appletvos`, `xros`).
+
+## 4-Language Metal 4 Comparison (Apple M4, macOS 27.2.1)
+
+Shared `vec_add.metallib` (3,757 B), triple-buffered `MTL4*` ring, 2,000-slot `MTL4CounterHeap`, `tg=64`/`256`, `blood 0.0.25`, `clang 21.0.0 (-O3)`, `swiftc 6.4.4 (-O)`, `rustc 1.98.1 + objc2-metal 0.3.2 (--release, lto=true)`:
+
+- Stripped binary: Blood 283.2 KiB | Obj-C 50.7 KiB | Swift 72.9 KiB | Rust 361.5 KiB (unstripped: 285.9 / 53.4 / 78.6 / 442.8 KiB)
+- Cold start (med, n=25): Blood 40.09 ms | Obj-C 39.87 ms | Swift 39.26 ms | Rust 39.89 ms
+- CPU submit 1K (med): Blood 2.63 us | Obj-C 2.54 us | Swift 2.58 us | Rust 2.46 us
+- CPU submit 1M (med): Blood 4.50 us | Obj-C 4.33 us | Swift 4.50 us | Rust 4.33 us
+- GPU 1M (`CounterHeap`): Blood 178.58 us | Obj-C 168.67 us | Swift 173.83 us | Rust 190.63 us
+- Peak RSS (bench): Blood 21.39 MiB | Obj-C 21.20 MiB | Swift 21.36 MiB | Rust 21.23 MiB (-12 MiB after zero-copy!)
+- Blood is within 83 ns of raw Obj-C on 1K dispatch, tied Swift on 1M dispatch, 1.28x smaller stripped (1.55x unstripped) than Rust LTO `objc2-metal`, and keeps 0 `unsafe` blocks in app code (vs 19 in Rust).
+- Reproduce: https://github.com/poise52/bloody-metal/tree/main/bench (`python3 bench/run.py`).
+
+## Modules
+
+- `metal/`: Core Metal 4 bindings (`MTL4CommandQueue`, `MTL4CommandAllocator`, `MTL4CommandBuffer`, `MTL4ArgumentTable`, `MTLResidencySet`, `MTL4Compiler`, `MTLSharedEvent`, `FrameRing`, `GpuBuffer<T>`, typed `MetalError`), flagship v4 wrappers (`metal/v4.blood`), and effect layer (`metal/gpu_service.blood`: `Gpu`, `GpuLive`, pure-Blood `GpuStub`).
+- `metal_window/`: Optional macOS AppKit + `CAMetalDisplayLink` frame pacing and typed input event queue (`poll_event`).
+- `examples/`: `compute`, `triangle`, `textured_cube`, `mesh_or_rt`, `sdf_cards`, `shader_playground`.
+
+## Hardware & SDK Notes
+
+- ML pipelines: on Apple M4 (macOS 27.2.1), `MTLTensor` creation and `machineLearningCommandEncoder` succeed, while `newMachineLearningPipelineStateWithDescriptor:error:` throws `NSInvalidArgumentException` for standard MSL `_MTLLibrary` inputs; the shim catches this and returns `MetalErrorKind.ValidationFailed`.
+- Pipeline archive serialization: use `SERIALIZER_CAPTURE_BINARIES` (`2`) for binary archives and `SERIALIZER_CAPTURE_DESCRIPTORS` (`1`) for pipeline scripts; combining both fails on macOS 27.2.1 with `NO`/`err=nil`.
+- Cross-target Objective-C shims compile cleanly with 0 warnings for `macos`, `iphoneos`, `appletvos`, and `xros` (`27.3` SDKs); `iphonesimulator` omits `MTLGPUFamilyMetal4` / `MTL4*` declarations. `metal/package.blood` currently ships the verified `ffi.macos` link block only.
+
+## Links
+
+- README (EN): https://github.com/poise52/bloody-metal/blob/main/README.md
+- README (RU): https://github.com/poise52/bloody-metal/blob/main/lang/README.ru.md
+- Benchmarks: https://github.com/poise52/bloody-metal/blob/main/docs/benchmarks.md
+- Changelog: https://github.com/poise52/bloody-metal/blob/main/CHANGELOG.md
