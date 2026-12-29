@@ -1,4 +1,4 @@
-// Typed u16/u32 index buffer over a Metal 4 shared buffer with element-count bounds checks.
+// Typed u16/u32 index buffer over a Metal 4 shared buffer with zero-staging slice IO.
 namespace metal
 
 pub linear struct IndexBuffer {
@@ -34,6 +34,18 @@ pub fn IndexBuffer.index_type(b: IndexBuffer) -> IndexType {
     b.index_type
 }
 
+pub fn IndexBuffer.gpu_address(b: IndexBuffer) -> u64 {
+    b.buffer.gpu_address()
+}
+
+pub fn IndexBuffer.byte_len(b: IndexBuffer) -> u64 {
+    b.count * index_width(b.index_type)
+}
+
+pub fn IndexBuffer.buffer_view(b: IndexBuffer) -> BufferView {
+    b.buffer.view()
+}
+
 priv fn check_index_range(start: u64, count: u64, len: u64) fails { MetalError } {
     if start > len || count > len - start {
         fail MetalError { kind: .OutOfBounds, detail: "index buffer slice out of bounds" }
@@ -45,14 +57,7 @@ pub fn IndexBuffer.write_u16(b: IndexBuffer, start: u64, values: [u16]) needs { 
         fail MetalError { kind: .ValidationFailed, detail: "index buffer is not UInt16" }
     }
     check_index_range(start, values.len(), b.count)?
-    let bytes = Vec.zeroed_u8(values.len() * 2)
-    let out = bytes.items.slice_mut(0, values.len() * 2)
-    for i in 0..values.len() {
-        let v = values[i]
-        out[i * 2] = (v & 255).to_u8()
-        out[i * 2 + 1] = ((v >> 8) & 255).to_u8()
-    }
-    b.buffer.write(start * 2, bytes.view_of())?
+    b.buffer.write_u16_slice(start, values)?
 }
 
 pub fn IndexBuffer.write_u32(b: IndexBuffer, start: u64, values: [u32]) needs { MetalSys } fails { MetalError } {
@@ -60,16 +65,7 @@ pub fn IndexBuffer.write_u32(b: IndexBuffer, start: u64, values: [u32]) needs { 
         fail MetalError { kind: .ValidationFailed, detail: "index buffer is not UInt32" }
     }
     check_index_range(start, values.len(), b.count)?
-    let bytes = Vec.zeroed_u8(values.len() * 4)
-    let out = bytes.items.slice_mut(0, values.len() * 4)
-    for i in 0..values.len() {
-        let v = values[i]
-        out[i * 4] = (v & 255).to_u8()
-        out[i * 4 + 1] = ((v >> 8) & 255).to_u8()
-        out[i * 4 + 2] = ((v >> 16) & 255).to_u8()
-        out[i * 4 + 3] = ((v >> 24) & 255).to_u8()
-    }
-    b.buffer.write(start * 4, bytes.view_of())?
+    b.buffer.write_u32_slice(start, values)?
 }
 
 pub fn IndexBuffer.release(move b: IndexBuffer) needs { MetalSys } {

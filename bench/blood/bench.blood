@@ -1,0 +1,201 @@
+// Blood Metal 4 compute microbenchmark using zero-copy Buffer I/O and FrameRing.
+namespace bm_bench
+
+priv fn fmt_us(ns: u64) -> str {
+    let whole = ns / 1000
+    let frac = ns % 1000
+    if frac < 10 {
+        "${whole}.00${frac}"
+    } else if frac < 100 {
+        "${whole}.0${frac}"
+    } else {
+        "${whole}.${frac}"
+    }
+}
+
+priv fn fmt_f32_1(v: f32) -> str {
+    let scaled = (v * 10.0).to_i64()
+    let whole = scaled / 10
+    let frac = if scaled < 0 { -(scaled % 10) } else { scaled % 10 }
+    "${whole}.${frac}"
+}
+
+priv fn pct_ns(mut vals: Vec<u64>, p_num: u64) -> u64 {
+    let n = vals.len()
+    std.slice.sort_u64(mut vals.items.slice_mut(0, n))
+    let idx = ((n - 1) * p_num) / 100
+    vals[idx]
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { metal.MetalError, std.sys.IoError } {
+    let args = std.os.args()
+    let argc = args.len()
+    let cold = argc == 2 && args[0] == "--cold"
+    let lib_path = if cold {
+        args[1]
+    } else if argc == 1 {
+        args[0]
+    } else {
+        std.sys.Stdio.eprintln("usage: bm_bench [--cold] <vec_add.metallib>")
+        fail metal.MetalError { kind: .ValidationFailed, detail: "invalid arguments" }
+    }
+
+    let count_1k: u64 = 1024
+    let tg_1k: u64 = 64
+    let iters_1k: u64 = 1000
+    let count_1m: u64 = 1048576
+    let tg_1m: u64 = 256
+    let iters_1m: u64 = 500
+    let warmup: u64 = 20
+    let heap_slots: u64 = 2000
+
+    let lib_bytes = std.sys.Fs.read(lib_path)?
+
+    provide { metal.MetalSys, metal.MetalV4Sys } {
+        let dev = metal.Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(3, 0, 0)?
+        defer tbl.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = metal.Compiler.new_library_data(dev, lib_bytes.view_of())?
+        defer lib.release()
+        let pso = comp.new_compute_pipeline(lib, "vec_add")?
+        defer pso.release()
+
+        let buf_a = dev.new_gpu_buffer<f32>(count_1m)?
+        defer buf_a.release()
+        let buf_b = dev.new_gpu_buffer<f32>(count_1m)?
+        defer buf_b.release()
+        let buf_out = dev.new_gpu_buffer<f32>(count_1m)?
+        defer buf_out.release()
+
+        buf_a.fill_f32_linear(0, count_1m, 1.0, 1.0)?
+        buf_b.fill_f32_linear(0, count_1m, 0.5, 0.0)?
+        buf_out.write_at(count_1k - 1, 0.0)?
+        buf_out.write_at(count_1m - 1, 0.0)?
+
+        rs.add_gpu_buffer(buf_a)
+        rs.add_gpu_buffer(buf_b)
+        rs.add_gpu_buffer(buf_out)
+        rs.commit()
+        queue.add_residency_set(rs)
+        tbl.set_gpu_buffer(buf_a, 0)
+        tbl.set_gpu_buffer(buf_b, 1)
+        tbl.set_gpu_buffer(buf_out, 2)
+
+        if cold {
+            ring.begin()?
+            let enc = ring.begin_compute()?
+            enc.set_pipeline(pso)
+            enc.set_arg_table(tbl)
+            enc.dispatch_threads(count_1m, 1, 1, tg_1m, 1, 1)
+            enc.end()
+            ring.commit(queue)
+            assert ring.wait_idle(10000)
+            let last = buf_out.read_at(count_1m - 1)?
+            queue.remove_residency_set(rs)
+            assert last == 1048576.5
+            return ()
+        }
+
+        let heap = dev.new_timestamp_heap(heap_slots)?
+        defer heap.release()
+        let freq = dev.timestamp_frequency()
+        assert freq > 0
+
+        let cpu1k = Vec.with_capacity<u64>(iters_1k)
+        let gpu1k = Vec.with_capacity<u64>(iters_1k)
+        let cpu1m = Vec.with_capacity<u64>(iters_1m)
+        let gpu1m = Vec.with_capacity<u64>(iters_1m)
+
+        for _ in 0..warmup {
+            ring.begin()?
+            let enc = ring.begin_compute()?
+            enc.set_pipeline(pso)
+            enc.set_arg_table(tbl)
+            enc.dispatch_threads(count_1k, 1, 1, tg_1k, 1, 1)
+            enc.end()
+            ring.commit(queue)
+        }
+        assert ring.wait_idle(10000)
+        heap.invalidate(0, heap_slots)
+
+        for i in 0..iters_1k {
+            ring.begin()?
+            let t0 = std.perf.now_ns()
+            let enc = ring.begin_compute()?
+            enc.write_timestamp(heap, i * 2, true)
+            enc.set_pipeline(pso)
+            enc.set_arg_table(tbl)
+            enc.dispatch_threads(count_1k, 1, 1, tg_1k, 1, 1)
+            enc.write_timestamp(heap, i * 2 + 1, true)
+            enc.end()
+            ring.commit(queue)
+            let t1 = std.perf.now_ns()
+            cpu1k.push(t1 - t0)
+        }
+        assert ring.wait_idle(10000)
+        let out1k = buf_out.read_at(count_1k - 1)?
+        let ticks1k = heap.resolve_ticks(0, iters_1k * 2)?
+        for i in 0..iters_1k {
+            let a = ticks1k[i * 2]
+            let b = ticks1k[i * 2 + 1]
+            let dt = if b >= a { metal.CounterHeap.ticks_to_ns(freq, b - a) } else { 0 }
+            gpu1k.push(dt)
+        }
+
+        heap.invalidate(0, heap_slots)
+        for _ in 0..warmup {
+            ring.begin()?
+            let enc = ring.begin_compute()?
+            enc.set_pipeline(pso)
+            enc.set_arg_table(tbl)
+            enc.dispatch_threads(count_1m, 1, 1, tg_1m, 1, 1)
+            enc.end()
+            ring.commit(queue)
+        }
+        assert ring.wait_idle(10000)
+
+        for i in 0..iters_1m {
+            ring.begin()?
+            let t0 = std.perf.now_ns()
+            let enc = ring.begin_compute()?
+            enc.write_timestamp(heap, i * 2, true)
+            enc.set_pipeline(pso)
+            enc.set_arg_table(tbl)
+            enc.dispatch_threads(count_1m, 1, 1, tg_1m, 1, 1)
+            enc.write_timestamp(heap, i * 2 + 1, true)
+            enc.end()
+            ring.commit(queue)
+            let t1 = std.perf.now_ns()
+            cpu1m.push(t1 - t0)
+        }
+        assert ring.wait_idle(10000)
+        let out1m = buf_out.read_at(count_1m - 1)?
+        let ticks1m = heap.resolve_ticks(0, iters_1m * 2)?
+        for i in 0..iters_1m {
+            let a = ticks1m[i * 2]
+            let b = ticks1m[i * 2 + 1]
+            let dt = if b >= a { metal.CounterHeap.ticks_to_ns(freq, b - a) } else { 0 }
+            gpu1m.push(dt)
+        }
+
+        queue.remove_residency_set(rs)
+        assert out1k == 1024.5 && out1m == 1048576.5
+
+        let c1k_med = fmt_us(pct_ns(mut cpu1k, 50))
+        let c1k_p95 = fmt_us(pct_ns(mut cpu1k, 95))
+        let g1k_med = fmt_us(pct_ns(mut gpu1k, 50))
+        let c1m_med = fmt_us(pct_ns(mut cpu1m, 50))
+        let c1m_p95 = fmt_us(pct_ns(mut cpu1m, 95))
+        let g1m_med = fmt_us(pct_ns(mut gpu1m, 50))
+        std.sys.Stdio.write_out("blood ${c1k_med} ${c1k_p95} ${g1k_med} ${c1m_med} ${c1m_p95} ${g1m_med} ${fmt_f32_1(out1k)} ${fmt_f32_1(out1m)}\n")?
+    }
+}

@@ -1,6 +1,16 @@
 // Raw extern service declarations mapping Stage 3 Metal 4 C ABI from blood_metal_v4_shim.h.
 namespace metal
 
+@repr(C)
+pub struct AccelInstanceDesc {
+    pub transform: [f32; 12]
+    pub options: u32
+    pub mask: u32
+    pub intersection_offset: u32
+    pub user_id: u32
+    pub accel_struct_id: u64
+}
+
 pub extern service MetalV4Sys {
     fn last_error_code() -> i32 = "bmv4_last_error_code"
     fn last_error_copy(@ptr mut out: [u8], cap: u64) -> u64 = "bmv4_last_error_copy"
@@ -37,11 +47,21 @@ pub extern service MetalV4Sys {
 
     fn device_supports_raytracing(device: u64) -> u32 = "bmv4_device_supports_raytracing"
     fn triangle_blas_sizes(device: u64, vertex_gpu_addr: u64, vertex_len: u64, vertex_stride: u64, triangle_count: u64, index_gpu_addr: u64, index_len: u64, index_type: u32, @ptr mut out_sizes: [u64]) -> i32 = "bmv4_triangle_blas_sizes"
+    fn triangle_blas_sizes_full(device: u64, vertex_gpu_addr: u64, vertex_len: u64, vertex_stride: u64, triangle_count: u64, index_gpu_addr: u64, index_len: u64, index_type: u32, transform_gpu_addr: u64, transform_len: u64, @ptr mut out_sizes: [u64]) -> i32 = "bmv4_triangle_blas_sizes_full"
+    fn instance_tlas_sizes(device: u64, instance_gpu_addr: u64, instance_len: u64, instance_count: u64, @ptr mut out_sizes: [u64]) -> i32 = "bmv4_instance_tlas_sizes"
     fn accel_struct_new(device: u64, size: u64) -> u64 = "bmv4_accel_struct_new"
     fn accel_struct_size(as_handle: u64) -> u64 = "bmv4_accel_struct_size"
     fn accel_struct_resource_id(as_handle: u64) -> u64 = "bmv4_accel_struct_resource_id"
     fn arg_table_set_accel_struct(table: u64, resource_id: u64, index: u32) = "bmv4_arg_table_set_accel_struct"
+    fn buffer_write_instance_descs(buffer: u64, offset_bytes: u64, @ptr descs: [AccelInstanceDesc], count: u64) -> i32 = "bmv4_buffer_write_instance_descs"
     fn compute_encoder_build_triangle_blas(encoder: u64, as_handle: u64, vertex_gpu_addr: u64, vertex_len: u64, vertex_stride: u64, triangle_count: u64, index_gpu_addr: u64, index_len: u64, index_type: u32, scratch_gpu_addr: u64, scratch_len: u64) -> i32 = "bmv4_compute_encoder_build_triangle_blas"
+    fn compute_encoder_build_triangle_blas_full(encoder: u64, as_handle: u64, vertex_gpu_addr: u64, vertex_len: u64, vertex_stride: u64, triangle_count: u64, index_gpu_addr: u64, index_len: u64, index_type: u32, transform_gpu_addr: u64, transform_len: u64, scratch_gpu_addr: u64, scratch_len: u64) -> i32 = "bmv4_compute_encoder_build_triangle_blas_full"
+    fn compute_encoder_build_instance_tlas(encoder: u64, tlas_handle: u64, instance_gpu_addr: u64, instance_len: u64, instance_count: u64, scratch_gpu_addr: u64, scratch_len: u64) -> i32 = "bmv4_compute_encoder_build_instance_tlas"
+    fn compute_encoder_write_compacted_size(encoder: u64, as_handle: u64, dst_gpu_addr: u64, dst_len: u64) = "bmv4_compute_encoder_write_compacted_size"
+    fn compute_encoder_copy_and_compact_as(encoder: u64, src_as: u64, dst_as: u64) = "bmv4_compute_encoder_copy_and_compact_as"
+    fn compute_encoder_copy_as(encoder: u64, src_as: u64, dst_as: u64) = "bmv4_compute_encoder_copy_as"
+    fn compute_encoder_refit_triangle_blas(encoder: u64, src_as: u64, dst_as: u64, vertex_gpu_addr: u64, vertex_len: u64, vertex_stride: u64, triangle_count: u64, index_gpu_addr: u64, index_len: u64, index_type: u32, transform_gpu_addr: u64, transform_len: u64, scratch_gpu_addr: u64, scratch_len: u64) -> i32 = "bmv4_compute_encoder_refit_triangle_blas"
+    fn compute_encoder_refit_instance_tlas(encoder: u64, src_as: u64, dst_as: u64, instance_gpu_addr: u64, instance_len: u64, instance_count: u64, scratch_gpu_addr: u64, scratch_len: u64) -> i32 = "bmv4_compute_encoder_refit_instance_tlas"
 
     fn tensor_new(device: u64, @ptr dims: [u64], rank: u64, data_type: u32, usage: u64, storage_mode: u32) -> u64 = "bmv4_tensor_new"
     fn tensor_rank(tensor: u64) -> u64 = "bmv4_tensor_rank"
@@ -54,7 +74,30 @@ pub extern service MetalV4Sys {
     fn ml_encoder_begin(cmd_buf: u64) -> u64 = "bmv4_ml_encoder_begin"
     fn ml_encoder_set_pipeline(encoder: u64, pipeline: u64) = "bmv4_ml_encoder_set_pipeline"
     fn ml_encoder_set_arg_table(encoder: u64, table: u64) = "bmv4_ml_encoder_set_arg_table"
+    fn ml_encoder_dispatch_network(encoder: u64, heap: u64) -> i32 = "bmv4_ml_encoder_dispatch_network"
     fn ml_encoder_end(encoder: u64) = "bmv4_ml_encoder_end"
+    fn ml_encoder_end_release(encoder: u64) = "bmv4_ml_encoder_end_release"
+
+    fn tile_pipeline_new(compiler: u64, library: u64, @ptr tile_name: [u8], tile_len: u64, pixel_format: u32, sample_count: u32, matches_tile_size: u32, max_threads: u64) -> u64 = "bmv4_tile_pipeline_new"
+    fn render_encoder_set_tile_arg_table(encoder: u64, table: u64) = "bmv4_render_encoder_set_tile_arg_table"
+    fn render_encoder_dispatch_threads_per_tile(encoder: u64, w: u64, h: u64) = "bmv4_render_encoder_dispatch_threads_per_tile"
+    fn render_encoder_tile_width(encoder: u64) -> u64 = "bmv4_render_encoder_tile_width"
+    fn render_encoder_tile_height(encoder: u64) -> u64 = "bmv4_render_encoder_tile_height"
+
+    fn binary_function_new(compiler: u64, library: u64, @ptr fn_name: [u8], fn_len: u64, options: u64) -> u64 = "bmv4_binary_function_new"
+    fn binary_function_type(bf: u64) -> u32 = "bmv4_binary_function_type"
+    fn compute_pipeline_new_linked(compiler: u64, library: u64, @ptr fn_name: [u8], fn_len: u64, linked_library: u64, @ptr linked_names: [u8], linked_names_len: u64, is_private: u32) -> u64 = "bmv4_compute_pipeline_new_linked"
+    fn render_pipeline_new_linked(compiler: u64, library: u64, @ptr vs_name: [u8], vs_len: u64, @ptr fs_name: [u8], fs_len: u64, pixel_format: u32, linked_library: u64, @ptr linked_names: [u8], linked_names_len: u64, is_private: u32) -> u64 = "bmv4_render_pipeline_new_linked"
+    fn compute_pipeline_new_binary_linked(compiler: u64, library: u64, @ptr fn_name: [u8], fn_len: u64, @ptr binary_fns: [u64], count: u64, max_call_stack_depth: u64) -> u64 = "bmv4_compute_pipeline_new_binary_linked"
+    fn visible_function_table_new(pipeline: u64, count: u64) -> u64 = "bmv4_visible_function_table_new"
+    fn visible_function_table_resource_id(table: u64) -> u64 = "bmv4_visible_function_table_resource_id"
+    fn visible_function_table_set_name(table: u64, pipeline: u64, @ptr name: [u8], name_len: u64, index: u64) -> i32 = "bmv4_visible_function_table_set_name"
+    fn visible_function_table_set_binary(table: u64, pipeline: u64, binary_fn: u64, index: u64) -> i32 = "bmv4_visible_function_table_set_binary"
+
+    fn heap_new(device: u64, size: u64, storage_mode: u32, heap_type: u32) -> u64 = "bmv4_heap_new"
+    fn heap_size(heap: u64) -> u64 = "bmv4_heap_size"
+    fn heap_used_size(heap: u64) -> u64 = "bmv4_heap_used_size"
+    fn heap_new_buffer(heap: u64, len_bytes: u64, storage_mode: u32) -> u64 = "bmv4_heap_new_buffer"
 
     fn timestamp_heap_new(device: u64, count: u64) -> u64 = "bmv4_timestamp_heap_new"
     fn timestamp_heap_count(heap: u64) -> u64 = "bmv4_timestamp_heap_count"
@@ -64,6 +107,7 @@ pub extern service MetalV4Sys {
     fn timestamp_heap_resolve(heap: u64, start: u64, count: u64, @ptr mut out_ticks: [u64]) -> i32 = "bmv4_timestamp_heap_resolve"
     fn cmd_buf_write_timestamp(cmd_buf: u64, heap: u64, index: u64) = "bmv4_cmd_buf_write_timestamp"
     fn cmd_buf_resolve_counter_heap(cmd_buf: u64, heap: u64, start: u64, count: u64, buffer: u64, offset: u64) = "bmv4_cmd_buf_resolve_counter_heap"
+    fn cmd_buf_resolve_counter_heap_fenced(cmd_buf: u64, heap: u64, start: u64, count: u64, buffer: u64, offset: u64, wait_fence: u64, update_fence: u64) = "bmv4_cmd_buf_resolve_counter_heap_fenced"
     fn compute_encoder_write_timestamp(encoder: u64, heap: u64, index: u64, precise: u32) = "bmv4_compute_encoder_write_timestamp"
     fn render_encoder_write_timestamp(encoder: u64, heap: u64, index: u64, stage: u64, precise: u32) = "bmv4_render_encoder_write_timestamp"
 

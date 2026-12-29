@@ -1143,3 +1143,442 @@ test "index buffer validates type and bounds" {
         assert zero
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_fill_and_read(a: GpuBuffer<f32>, b: GpuBuffer<f32>, mut out_tile: [f32]) needs { MetalSys } fails { MetalError } {
+    a.fill_f32 { i => (i + 1).to_f32() }?
+    b.fill_f32_linear(0, b.len(), 10.0, 2.0)?
+    a.read_f32_direct(0, mut out_tile)?
+}
+
+test "wave1 zero-copy buffer bulk IO, stack-tile fill_f32, and contents addr" {
+    provide { MetalSys } {
+        let count: u64 = 2048
+        let dev = Device.default()?
+        defer dev.release()
+        let raw_buf = dev.new_buffer(count * 4)?
+        defer raw_buf.release()
+        assert raw_buf.contents_addr() != 0
+        raw_buf.write_f32_at(5, 42.5)?
+        assert raw_buf.read_f32_at(5)? == 42.5
+        let priv_buf = dev.new_buffer_with_mode(64, .Private)?
+        defer priv_buf.release()
+        assert priv_buf.contents_addr() == 0
+
+        let a = dev.new_gpu_buffer<f32>(count)?
+        defer a.release()
+        let b = dev.new_gpu_buffer<f32>(count)?
+        defer b.release()
+        let check_tile: [f32; 8] = [0.0; 8]
+        zero_alloc_fill_and_read(a, b, mut check_tile[..])?
+        assert check_tile[0] == 1.0
+        assert check_tile[7] == 8.0
+        assert a.read_at(2047)? == 2048.0
+        assert b.read_at(0)? == 10.0
+        assert b.read_at(2047)? == 4104.0
+
+        let direct_in: [f32; 4] = [3.5, 4.5, 5.5, 6.5]
+        a.write_f32_direct(100, direct_in[..])?
+        let direct_out: [f32; 4] = [0.0; 4]
+        a.read_into(100, mut direct_out[..])?
+        assert direct_out[0] == 3.5 && direct_out[3] == 6.5
+        a.write_at(100, 99.0)?
+        assert a.read_at(100)? == 99.0
+    }
+}
+
+test "wave1 GPU sync with wait_event, Fence, barriers, and feedback raw timestamps" {
+    provide { MetalSys } {
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void inc_k(device float *buf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    buf[gid] = buf[gid] + 1.0f;
+}
+kernel void mul_k(device float *buf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    buf[gid] = buf[gid] * 3.0f;
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let q1 = dev.new_command_queue()?
+        defer q1.release()
+        let q2 = dev.new_command_queue()?
+        defer q2.release()
+        let alloc1 = dev.new_command_allocator()?
+        defer alloc1.release()
+        let alloc2 = dev.new_command_allocator()?
+        defer alloc2.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let fence = dev.new_fence()?
+        defer fence.release()
+        let fb = dev.new_feedback()?
+        defer fb.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let p_inc = comp.new_compute_pipeline(lib, "inc_k")?
+        defer p_inc.release()
+        let p_mul = comp.new_compute_pipeline(lib, "mul_k")?
+        defer p_mul.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(1, 0, 0)?
+        defer tbl.release()
+        let buf = dev.new_gpu_buffer<f32>(32)?
+        defer buf.release()
+        buf.fill_f32_linear(0, 32, 2.0, 0.0)?
+
+        rs.add_gpu_buffer(buf)
+        rs.commit()
+        q1.add_residency_set(rs)
+        q2.add_residency_set(rs)
+        tbl.set_gpu_buffer(buf, 0)
+
+        let cb1 = dev.new_command_buffer()?
+        cb1.begin(alloc1)
+        let e1 = try {
+            cb1.begin_compute()?
+        } catch {
+            err => {
+                cb1.release()
+                fail err
+            }
+        }
+        e1.set_pipeline(p_inc)
+        e1.set_arg_table(tbl)
+        e1.dispatch_threads(32, 1, 1, 32, 1, 1)
+        e1.barrier_stages(.AfterEncoder, STAGE_DISPATCH, STAGE_DISPATCH, VISIBILITY_DEVICE)
+        e1.update_fence(fence, STAGE_DISPATCH)
+        e1.end()
+        let e1b = try {
+            cb1.begin_compute()?
+        } catch {
+            err => {
+                cb1.release()
+                fail err
+            }
+        }
+        e1b.wait_fence(fence, STAGE_DISPATCH)
+        e1b.barrier_stages(.AfterQueue, STAGE_DISPATCH, STAGE_DISPATCH, VISIBILITY_DEVICE)
+        e1b.set_pipeline(p_inc)
+        e1b.set_arg_table(tbl)
+        e1b.dispatch_threads(32, 1, 1, 32, 1, 1)
+        e1b.barrier_stages(.BeforeQueue, STAGE_DISPATCH, STAGE_DISPATCH, VISIBILITY_DEVICE)
+        e1b.end()
+        cb1.end()
+        q1.commit_with_feedback(move cb1, fb)
+        q1.signal_event(ev, 1)
+
+        q2.wait_event(ev, 1)
+        let cb2 = dev.new_command_buffer()?
+        cb2.begin(alloc2)
+        let e2 = try {
+            cb2.begin_compute()?
+        } catch {
+            err => {
+                cb2.release()
+                fail err
+            }
+        }
+        e2.set_pipeline(p_mul)
+        e2.set_arg_table(tbl)
+        e2.dispatch_threads(32, 1, 1, 32, 1, 1)
+        e2.end()
+        cb2.end()
+        q2.commit(move cb2)
+        q2.signal_event(ev, 2)
+        assert ev.wait(2, 5000)
+
+        assert buf.read_at(0)? == 12.0
+        assert buf.read_at(31)? == 12.0
+        let deadline = std.perf.now_ns() + 5_000_000_000
+        while !fb.has_result() && std.perf.now_ns() < deadline {
+            let _ = std.perf.now_ns()
+        }
+        assert fb.has_result()
+        assert fb.gpu_start_time_s() > 0.0
+        assert fb.gpu_end_time_s() >= fb.gpu_start_time_s()
+        assert fb.gpu_time_ms() >= 0.0
+
+        q1.remove_residency_set(rs)
+        q2.remove_residency_set(rs)
+    }
+}
+
+test "wave1 blit fill_buffer, generate_mipmaps, copy_texture_to_buffer, and indirect compute" {
+    provide { MetalSys } {
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void tg_sum(device const float *in [[buffer(0)]],
+                   device float *out [[buffer(1)]],
+                   threadgroup float *scratch [[threadgroup(0)]],
+                   uint tid [[thread_index_in_threadgroup]],
+                   uint gid [[thread_position_in_grid]]) {
+    scratch[tid] = in[gid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float acc = 0.0f;
+        for (uint i = 0; i < 16; i++) { acc += scratch[i]; }
+        out[0] = acc;
+    }
+}
+kernel void mark_k(device uint *out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    out[gid] = gid + 100;
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let p_sum = comp.new_compute_pipeline(lib, "tg_sum")?
+        defer p_sum.release()
+        let p_mark = comp.new_compute_pipeline(lib, "mark_k")?
+        defer p_mark.release()
+
+        let fill_buf = dev.new_buffer(64)?
+        defer fill_buf.release()
+        let tex_desc = TextureDesc {
+            format: .Rgba8Unorm
+            texture_type: .Type2D
+            width: 4
+            height: 4
+            depth: 1
+            array_length: 1
+            mip_levels: 3
+            sample_count: 1
+            storage: .Private
+            usage: USAGE_SHADER_READ | USAGE_SHADER_WRITE | USAGE_RENDER_TARGET
+        }
+        let tex = dev.new_texture(tex_desc)?
+        defer tex.release()
+        let stage_up = dev.new_buffer(64)?
+        defer stage_up.release()
+        let up_px = Vec.filled<u8>(64, 0)
+        for i in 0..16 {
+            up_px.items[i * 4] = 80
+            up_px.items[i * 4 + 1] = 160
+            up_px.items[i * 4 + 2] = 240
+            up_px.items[i * 4 + 3] = 255
+        }
+        stage_up.write(0, up_px.view_of())?
+        let mip1_read = dev.new_buffer(16)?
+        defer mip1_read.release()
+
+        let tg_in = dev.new_gpu_buffer<f32>(16)?
+        defer tg_in.release()
+        tg_in.fill_f32_linear(0, 16, 1.0, 1.0)?
+        let tg_out = dev.new_gpu_buffer<f32>(1)?
+        defer tg_out.release()
+        let tbl_sum = dev.new_arg_table(2, 0, 0)?
+        defer tbl_sum.release()
+        tbl_sum.set_gpu_buffer(tg_in, 0)
+        tbl_sum.set_gpu_buffer(tg_out, 1)
+
+        let ind_tg_buf = dev.new_buffer(12)?
+        defer ind_tg_buf.release()
+        let ind_tg_args: [u32; 3] = [1, 1, 1]
+        ind_tg_buf.write_u32_slice(0, ind_tg_args[..])?
+
+        let ind_th_buf = dev.new_buffer(24)?
+        defer ind_th_buf.release()
+        let ind_th_args: [u32; 6] = [8, 1, 1, 8, 1, 1]
+        ind_th_buf.write_u32_slice(0, ind_th_args[..])?
+
+        let mark_out1 = dev.new_gpu_buffer<u32>(8)?
+        defer mark_out1.release()
+        let mark_out2 = dev.new_gpu_buffer<u32>(8)?
+        defer mark_out2.release()
+        let tbl_m1 = dev.new_arg_table(1, 0, 0)?
+        defer tbl_m1.release()
+        tbl_m1.set_gpu_buffer(mark_out1, 0)
+        let tbl_m2 = dev.new_arg_table(1, 0, 0)?
+        defer tbl_m2.release()
+        tbl_m2.set_gpu_buffer(mark_out2, 0)
+
+        rs.add_buffer(fill_buf)
+        rs.add_texture(tex)
+        rs.add_buffer(stage_up)
+        rs.add_buffer(mip1_read)
+        rs.add_gpu_buffer(tg_in)
+        rs.add_gpu_buffer(tg_out)
+        rs.add_buffer(ind_tg_buf)
+        rs.add_buffer(ind_th_buf)
+        rs.add_gpu_buffer(mark_out1)
+        rs.add_gpu_buffer(mark_out2)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        ring.begin()?
+        let enc = ring.begin_compute()?
+        enc.fill_buffer(fill_buf, 0, 64, 42)
+        enc.copy_buffer_to_texture(stage_up, 0, 16, 64, 4, 4, 1, tex, 0, 0, 0, 0, 0)
+        enc.barrier(STAGE_BLIT, STAGE_BLIT, VISIBILITY_DEVICE)
+        enc.generate_mipmaps(tex)
+        enc.barrier(STAGE_BLIT, STAGE_BLIT, VISIBILITY_DEVICE)
+        enc.copy_texture_to_buffer(tex, 0, 1, 0, 0, 0, 2, 2, 1, mip1_read, 0, 8, 16)
+        enc.set_pipeline(p_sum)
+        enc.set_arg_table(tbl_sum)
+        enc.set_threadgroup_memory(64, 0)
+        enc.dispatch_threadgroups(1, 1, 1, 16, 1, 1)
+        enc.set_pipeline(p_mark)
+        enc.set_arg_table(tbl_m1)
+        enc.dispatch_threadgroups_indirect(ind_tg_buf, 0, 8, 1, 1)
+        enc.set_arg_table(tbl_m2)
+        enc.dispatch_threads_indirect(ind_th_buf, 0)
+        enc.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let filled: [u8; 4] = [0; 4]
+        fill_buf.read(0, mut filled[..])?
+        assert filled[0] == 42 && filled[3] == 42
+
+        let mip1_px: [u8; 16] = [0; 16]
+        mip1_read.read(0, mut mip1_px[..])?
+        assert mip1_px[0] >= 79 && mip1_px[0] <= 81
+        assert mip1_px[1] >= 159 && mip1_px[1] <= 161
+        assert mip1_px[2] >= 239 && mip1_px[2] <= 241
+        assert mip1_px[3] == 255
+
+        assert tg_out.read_at(0)? == 136.0
+        assert mark_out1.read_at(7)? == 107
+        assert mark_out2.read_at(7)? == 107
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "wave1 render indirect draws, instanced vertex layouts, dynamic stride, and CB residency" {
+    provide { MetalSys } {
+        let w: u64 = 16
+        let h: u64 = 16
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct VIn {
+    float2 pos [[attribute(0)]];
+    float4 col [[attribute(1)]];
+};
+struct VOut {
+    float4 pos [[position]];
+    float4 col;
+};
+vertex VOut vs_inst(VIn in [[stage_in]], uint iid [[instance_id]]) {
+    VOut o;
+    o.pos = float4(in.pos, 0.0, 1.0);
+    o.col = in.col;
+    if (iid > 0) { o.col.z = 1.0; }
+    return o;
+}
+fragment float4 fs_inst(VOut in [[stage_in]]) {
+    return in.col;
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let alloc = dev.new_command_allocator()?
+        defer alloc.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+
+        let pdesc = RenderPipelineDesc.simple(.Rgba8Unorm)
+            .vertex_attr_at(0, .Float2, 0, 0)
+            .vertex_attr_at(1, .Float4, 0, 1)
+            .vertex_layout(0, VERTEX_STRIDE_DYNAMIC, .PerVertex, 1)
+            .vertex_layout(1, 16, .PerInstance, 1)
+        let pso = comp.new_render_pipeline_desc(lib, "vs_inst", "fs_inst", pdesc)?
+        defer pso.release()
+
+        let vbuf = dev.new_gpu_buffer<f32>(6)?
+        defer vbuf.release()
+        vbuf.write_f32_direct(0, [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0])?
+        let cbuf = dev.new_gpu_buffer<f32>(8)?
+        defer cbuf.release()
+        cbuf.write_f32_direct(0, [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0])?
+        let ib = dev.new_index_buffer(.UInt16, 3)?
+        defer ib.release()
+        ib.write_u16(0, [0, 1, 2])?
+
+        let draw_ind = dev.new_buffer(16)?
+        defer draw_ind.release()
+        draw_ind.write_u32_slice(0, [3, 1, 0, 0])?
+        let idx_ind = dev.new_buffer(20)?
+        defer idx_ind.release()
+        idx_ind.write_u32_slice(0, [3, 1, 0, 0, 1])?
+
+        let tex = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer tex.release()
+        let vtbl = dev.new_arg_table_with_strides(2, 0, 0)?
+        defer vtbl.release()
+        vtbl.set_address_stride(vbuf.gpu_address(), 8, 0)
+        vtbl.set_address_stride(cbuf.gpu_address(), 16, 1)
+
+        rs.add_gpu_buffer(vbuf)
+        rs.add_gpu_buffer(cbuf)
+        rs.add_index_buffer(ib)
+        rs.add_buffer(draw_ind)
+        rs.add_buffer(idx_ind)
+        rs.add_texture(tex)
+        rs.commit()
+
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        let cb = dev.new_command_buffer()?
+        cb.begin(alloc)
+        cb.use_residency_set(rs)
+        let enc = try {
+            cb.begin_render(tex.view(), .Clear, .Store, clear)?
+        } catch {
+            err => {
+                cb.release()
+                fail err
+            }
+        }
+        enc.set_pipeline(pso)
+        enc.set_viewport(vp)
+        enc.set_vertex_arg_table(vtbl)
+        enc.set_fill_mode(.Lines)
+        enc.set_depth_bias(0.0, 0.0, 0.0)
+        enc.set_stencil_reference(1)
+        enc.draw_indirect(.Triangle, draw_ind, 0)
+        enc.barrier(STAGE_FRAGMENT, STAGE_VERTEX, VISIBILITY_DEVICE)
+        enc.set_fill_mode(.Fill)
+        enc.draw_with_base(.Triangle, 0, 3, 1, 0)
+        enc.draw_indexed_with_base(.Triangle, ib, 3, 1, 0, 0)
+        enc.draw_indexed_indirect(.Triangle, ib, idx_ind, 0)
+        enc.end()
+        cb.end()
+        queue.commit(move cb)
+        queue.signal_event(ev, 1)
+        assert ev.wait(1, 5000)
+
+        let bpr = w * 4
+        let px = Vec.filled<u8>(bpr * h, 0)
+        tex.read_rgba(mut px.items.slice_mut(0, bpr * h), bpr)?
+        let c = (h / 2) * bpr + (w / 2) * 4
+        assert px[c] == 0
+        assert px[c + 1] == 255
+        assert px[c + 2] == 255
+        assert px[c + 3] == 255
+    }
+}

@@ -283,6 +283,81 @@ pub fn DepthStencilDesc.depth(compare: CompareFunction, write: bool) -> DepthSte
     DepthStencilDesc { depth_compare: compare, depth_write: write }
 }
 
+@derive(Copy, Eq)
+pub enum BarrierScope {
+    AfterEncoder
+    AfterQueue
+    BeforeQueue
+}
+
+@derive(Copy, Eq)
+pub enum TriangleFillMode {
+    Fill
+    Lines
+}
+
+pub fn TriangleFillMode.to_raw(m: TriangleFillMode) -> u32 {
+    match m {
+        .Fill => 0
+        .Lines => 1
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VertexStepFunction {
+    Constant
+    PerVertex
+    PerInstance
+}
+
+pub fn VertexStepFunction.to_raw(f: VertexStepFunction) -> u32 {
+    match f {
+        .Constant => 0
+        .PerVertex => 1
+        .PerInstance => 2
+    }
+}
+
+pub const VERTEX_STRIDE_DYNAMIC: u32 = 0xffffffff
+
+@repr(C)
+@derive(Copy)
+pub struct DispatchThreadgroupsIndirectArgs {
+    pub x: u32
+    pub y: u32
+    pub z: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DispatchThreadsIndirectArgs {
+    pub gx: u32
+    pub gy: u32
+    pub gz: u32
+    pub tx: u32
+    pub ty: u32
+    pub tz: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DrawIndirectArgs {
+    pub vertex_count: u32
+    pub instance_count: u32
+    pub vertex_start: u32
+    pub base_instance: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DrawIndexedIndirectArgs {
+    pub index_count: u32
+    pub instance_count: u32
+    pub index_start: u32
+    pub base_vertex: i32
+    pub base_instance: u32
+}
+
 pub struct RenderPipelineDesc {
     pub color_formats: [PixelFormat; 4]
     pub color_count: u64
@@ -295,6 +370,12 @@ pub struct RenderPipelineDesc {
     pub vertex_formats: [VertexFormat; 8]
     pub vertex_offsets: [u32; 8]
     pub vertex_locations: [u32; 8]
+    pub vertex_buffer_indices: [u32; 8]
+    pub vertex_layout_count: u32
+    pub vertex_layout_slots: [u32; 4]
+    pub vertex_layout_strides: [u32; 4]
+    pub vertex_layout_step_fns: [VertexStepFunction; 4]
+    pub vertex_layout_step_rates: [u32; 4]
 }
 
 pub fn RenderPipelineDesc.simple(format: PixelFormat) -> RenderPipelineDesc {
@@ -310,6 +391,12 @@ pub fn RenderPipelineDesc.simple(format: PixelFormat) -> RenderPipelineDesc {
         vertex_formats: [.Float4; 8]
         vertex_offsets: [0; 8]
         vertex_locations: [0; 8]
+        vertex_buffer_indices: [0; 8]
+        vertex_layout_count: 0
+        vertex_layout_slots: [0; 4]
+        vertex_layout_strides: [0; 4]
+        vertex_layout_step_fns: [.PerVertex; 4]
+        vertex_layout_step_rates: [1; 4]
     }
 }
 
@@ -326,6 +413,12 @@ pub fn RenderPipelineDesc.duplicate(p: RenderPipelineDesc) -> RenderPipelineDesc
         vertex_formats: p.vertex_formats
         vertex_offsets: p.vertex_offsets
         vertex_locations: p.vertex_locations
+        vertex_buffer_indices: p.vertex_buffer_indices
+        vertex_layout_count: p.vertex_layout_count
+        vertex_layout_slots: p.vertex_layout_slots
+        vertex_layout_strides: p.vertex_layout_strides
+        vertex_layout_step_fns: p.vertex_layout_step_fns
+        vertex_layout_step_rates: p.vertex_layout_step_rates
     }
 }
 
@@ -367,13 +460,31 @@ pub fn RenderPipelineDesc.vertex_stride(p: RenderPipelineDesc, stride: u32) -> R
 }
 
 pub fn RenderPipelineDesc.vertex_attr(p: RenderPipelineDesc, location: u32, format: VertexFormat, offset: u32) -> RenderPipelineDesc {
+    p.vertex_attr_at(location, format, offset, 0)
+}
+
+pub fn RenderPipelineDesc.vertex_attr_at(p: RenderPipelineDesc, location: u32, format: VertexFormat, offset: u32, buffer_index: u32) -> RenderPipelineDesc {
     let out = p.duplicate()
     let i = out.vertex_attr_count.to_u64()
     if i < 8 {
         out.vertex_formats[i] = format
         out.vertex_offsets[i] = offset
         out.vertex_locations[i] = location
+        out.vertex_buffer_indices[i] = buffer_index
         out.vertex_attr_count = out.vertex_attr_count + 1
+    }
+    out
+}
+
+pub fn RenderPipelineDesc.vertex_layout(p: RenderPipelineDesc, buffer_index: u32, stride: u32, step_fn: VertexStepFunction, step_rate: u32) -> RenderPipelineDesc {
+    let out = p.duplicate()
+    let i = out.vertex_layout_count.to_u64()
+    if i < 4 {
+        out.vertex_layout_slots[i] = buffer_index
+        out.vertex_layout_strides[i] = stride
+        out.vertex_layout_step_fns[i] = step_fn
+        out.vertex_layout_step_rates[i] = step_rate
+        out.vertex_layout_count = out.vertex_layout_count + 1
     }
     out
 }
@@ -400,6 +511,7 @@ pub struct RenderPassDesc {
     pub stencil_load: LoadAction
     pub stencil_store: StoreAction
     pub clear_stencil: u32
+    pub imageblock_sample_length: u64
 }
 
 pub fn RenderPassDesc.empty() -> RenderPassDesc {
@@ -423,6 +535,7 @@ pub fn RenderPassDesc.empty() -> RenderPassDesc {
         stencil_load: .Clear
         stencil_store: .DontCare
         clear_stencil: 0
+        imageblock_sample_length: 0
     }
 }
 
@@ -440,6 +553,7 @@ pub fn RenderPassDesc.duplicate(p: RenderPassDesc) -> RenderPassDesc {
         stencil_load: p.stencil_load
         stencil_store: p.stencil_store
         clear_stencil: p.clear_stencil
+        imageblock_sample_length: p.imageblock_sample_length
     }
 }
 
@@ -478,6 +592,12 @@ pub fn RenderPassDesc.with_stencil(p: RenderPassDesc, stencil: TextureView, load
     out.stencil_load = load
     out.stencil_store = store
     out.clear_stencil = clear_stencil
+    out
+}
+
+pub fn RenderPassDesc.with_imageblock_sample_length(p: RenderPassDesc, sample_len: u64) -> RenderPassDesc {
+    let out = p.duplicate()
+    out.imageblock_sample_length = sample_len
     out
 }
 

@@ -1,4 +1,4 @@
-// Typed Unified Memory GPU buffer over MTLBuffer with element bounds checks and slice IO.
+// Typed Unified Memory GPU buffer over MTLBuffer with zero-staging bulk and stack-tile IO.
 namespace metal
 
 pub trait GpuElement {
@@ -97,6 +97,14 @@ pub fn GpuBuffer.byte_len<T: GpuElement>(b: GpuBuffer<T>) -> u64 {
     b.len * std.mem.size_of<T>()
 }
 
+pub fn GpuBuffer.gpu_address<T: GpuElement>(b: GpuBuffer<T>) -> u64 {
+    b.buffer.gpu_address()
+}
+
+pub fn GpuBuffer.view<T: GpuElement>(b: GpuBuffer<T>) -> BufferView {
+    b.buffer.view()
+}
+
 pub fn GpuBuffer.set<T: GpuElement>(b: GpuBuffer<T>, index: u64, value: T) needs { MetalSys } fails { MetalError } {
     check_bounds(index, b.len)?
     let width = std.mem.size_of<T>()
@@ -113,29 +121,137 @@ pub fn GpuBuffer.get<T: GpuElement>(b: GpuBuffer<T>, index: u64) -> T needs { Me
     T.load_le(tmp[..width], 0)
 }
 
+pub fn GpuBuffer.write_at<T: GpuElement>(b: GpuBuffer<T>, index: u64, value: T) needs { MetalSys } fails { MetalError } {
+    b.set(index, value)?
+}
+
+pub fn GpuBuffer.read_at<T: GpuElement>(b: GpuBuffer<T>, index: u64) -> T needs { MetalSys } fails { MetalError } {
+    b.get(index)?
+}
+
 pub fn GpuBuffer.write_slice<T: GpuElement>(b: GpuBuffer<T>, start: u64, values: [T]) needs { MetalSys } fails { MetalError } {
     let count = values.len()
     check_range(start, count, b.len)?
+    if count == 0 { return }
     let width = std.mem.size_of<T>()
-    let byte_len = count * width
-    let bytes = Vec.zeroed_u8(byte_len)
-    for i in 0..count {
-        T.store_le(values[i], mut bytes.items.slice_mut(0, byte_len), i * width)
+    let chunk_elems = 4096 / width
+    let chunk: [u8; 4096] = [0; 4096]
+    let pos: u64 = 0
+    while pos < count {
+        let rem = count - pos
+        let n = if rem < chunk_elems { rem } else { chunk_elems }
+        let nbytes = n * width
+        for i in 0..n {
+            T.store_le(values[pos + i], mut chunk[..nbytes], i * width)
+        }
+        b.buffer.write((start + pos) * width, chunk[..nbytes])?
+        pos += n
     }
-    b.buffer.write(start * width, bytes.view_of())?
+}
+
+pub fn GpuBuffer.read_into<T: GpuElement>(b: GpuBuffer<T>, start: u64, mut dst: [T]) needs { MetalSys } fails { MetalError } {
+    let count = dst.len()
+    check_range(start, count, b.len)?
+    if count == 0 { return }
+    let width = std.mem.size_of<T>()
+    let chunk_elems = 4096 / width
+    let chunk: [u8; 4096] = [0; 4096]
+    let pos: u64 = 0
+    while pos < count {
+        let rem = count - pos
+        let n = if rem < chunk_elems { rem } else { chunk_elems }
+        let nbytes = n * width
+        b.buffer.read((start + pos) * width, mut chunk[..nbytes])?
+        for i in 0..n {
+            dst[pos + i] = T.load_le(chunk[..nbytes], i * width)
+        }
+        pos += n
+    }
 }
 
 pub fn GpuBuffer.read_slice<T: GpuElement>(b: GpuBuffer<T>, start: u64, count: u64) -> Vec<T> needs { MetalSys } fails { MetalError } {
     check_range(start, count, b.len)?
-    let width = std.mem.size_of<T>()
-    let byte_len = count * width
-    let bytes = Vec.zeroed_u8(byte_len)
-    b.buffer.read(start * width, mut bytes.items.slice_mut(0, byte_len))?
     let out = Vec.with_capacity<T>(count)
-    for i in 0..count {
-        out.push(T.load_le(bytes.items.slice(0, byte_len), i * width))
+    if count == 0 { return out }
+    let width = std.mem.size_of<T>()
+    let chunk_elems = 4096 / width
+    let chunk: [u8; 4096] = [0; 4096]
+    let pos: u64 = 0
+    while pos < count {
+        let rem = count - pos
+        let n = if rem < chunk_elems { rem } else { chunk_elems }
+        let nbytes = n * width
+        b.buffer.read((start + pos) * width, mut chunk[..nbytes])?
+        for i in 0..n {
+            out.push(T.load_le(chunk[..nbytes], i * width))
+        }
+        pos += n
     }
     out
+}
+
+pub fn GpuBuffer.fill_f32_range(b: GpuBuffer<f32>, start: u64, count: u64, f: u64 -> f32) needs { MetalSys } fails { MetalError } {
+    check_range(start, count, b.len)?
+    let tile: [f32; 1024] = [0.0; 1024]
+    let pos: u64 = 0
+    while pos < count {
+        let rem = count - pos
+        let n: u64 = if rem < 1024 { rem } else { 1024 }
+        for i in 0..n {
+            tile[i] = f(start + pos + i)
+        }
+        b.buffer.write_f32_slice(start + pos, tile[..n])?
+        pos += n
+    }
+}
+
+pub fn GpuBuffer.fill_f32(b: GpuBuffer<f32>, f: u64 -> f32) needs { MetalSys } fails { MetalError } {
+    b.fill_f32_range(0, b.len, f)?
+}
+
+pub fn GpuBuffer.fill_f32_linear(b: GpuBuffer<f32>, start: u64, count: u64, base: f32, step: f32) needs { MetalSys } fails { MetalError } {
+    check_range(start, count, b.len)?
+    b.buffer.fill_f32_linear(start, count, base, step)?
+}
+
+pub fn GpuBuffer.write_f32_direct(b: GpuBuffer<f32>, start: u64, src: [f32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, src.len(), b.len)?
+    b.buffer.write_f32_slice(start, src)?
+}
+
+pub fn GpuBuffer.read_f32_direct(b: GpuBuffer<f32>, start: u64, mut dst: [f32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, dst.len(), b.len)?
+    b.buffer.read_f32_slice(start, mut dst)?
+}
+
+pub fn GpuBuffer.write_u32_direct(b: GpuBuffer<u32>, start: u64, src: [u32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, src.len(), b.len)?
+    b.buffer.write_u32_slice(start, src)?
+}
+
+pub fn GpuBuffer.read_u32_direct(b: GpuBuffer<u32>, start: u64, mut dst: [u32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, dst.len(), b.len)?
+    b.buffer.read_u32_slice(start, mut dst)?
+}
+
+pub fn GpuBuffer.write_i32_direct(b: GpuBuffer<i32>, start: u64, src: [i32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, src.len(), b.len)?
+    b.buffer.write_i32_slice(start, src)?
+}
+
+pub fn GpuBuffer.read_i32_direct(b: GpuBuffer<i32>, start: u64, mut dst: [i32]) needs { MetalSys } fails { MetalError } {
+    check_range(start, dst.len(), b.len)?
+    b.buffer.read_i32_slice(start, mut dst)?
+}
+
+pub fn GpuBuffer.write_u16_direct(b: GpuBuffer<u16>, start: u64, src: [u16]) needs { MetalSys } fails { MetalError } {
+    check_range(start, src.len(), b.len)?
+    b.buffer.write_u16_slice(start, src)?
+}
+
+pub fn GpuBuffer.read_u16_direct(b: GpuBuffer<u16>, start: u64, mut dst: [u16]) needs { MetalSys } fails { MetalError } {
+    check_range(start, dst.len(), b.len)?
+    b.buffer.read_u16_slice(start, mut dst)?
 }
 
 pub fn GpuBuffer.release<T: GpuElement>(move b: GpuBuffer<T>) needs { MetalSys } {

@@ -38,7 +38,9 @@ static uint64_t bmv4_copy_bytes(const char *src, size_t src_len, uint8_t *out, u
     return (uint64_t)n;
 }
 
-static bm_handle bmv4_retain(id obj) {
+#define BMV4_BORROW(T, h) ((__bridge __unsafe_unretained T)(void *)(uintptr_t)(h))
+
+static bm_handle bmv4_retain(__unsafe_unretained id obj) {
     if (!obj) {
         return 0;
     }
@@ -120,6 +122,8 @@ static MTL4RenderPipelineDescriptor *bmv4_make_render_desc(id<MTLLibrary> lib, N
     return desc;
 }
 
+_Static_assert(sizeof(bmv4_accel_instance_desc) == 72, "bmv4_accel_instance_desc must be 72 bytes");
+
 API_AVAILABLE(macos(26.0))
 static MTL4PrimitiveAccelerationStructureDescriptor *bmv4_make_tri_blas_desc(
     uint64_t vertex_gpu_addr,
@@ -128,7 +132,9 @@ static MTL4PrimitiveAccelerationStructureDescriptor *bmv4_make_tri_blas_desc(
     uint64_t triangle_count,
     uint64_t index_gpu_addr,
     uint64_t index_len,
-    uint32_t index_type
+    uint32_t index_type,
+    uint64_t transform_gpu_addr,
+    uint64_t transform_len
 ) {
     MTL4AccelerationStructureTriangleGeometryDescriptor *tri = [[MTL4AccelerationStructureTriangleGeometryDescriptor alloc] init];
     tri.vertexBuffer = MTL4BufferRangeMake(vertex_gpu_addr, vertex_len);
@@ -140,9 +146,59 @@ static MTL4PrimitiveAccelerationStructureDescriptor *bmv4_make_tri_blas_desc(
         tri.indexBuffer = MTL4BufferRangeMake(index_gpu_addr, index_len);
         tri.indexType = (MTLIndexType)index_type;
     }
+    if (transform_gpu_addr != 0 && transform_len >= 48) {
+        tri.transformationMatrixBuffer = MTL4BufferRangeMake(transform_gpu_addr, transform_len);
+        tri.transformationMatrixLayout = MTLMatrixLayoutColumnMajor;
+    }
     MTL4PrimitiveAccelerationStructureDescriptor *prim = [[MTL4PrimitiveAccelerationStructureDescriptor alloc] init];
     prim.geometryDescriptors = @[tri];
     return prim;
+}
+
+API_AVAILABLE(macos(26.0))
+static MTL4InstanceAccelerationStructureDescriptor *bmv4_make_tlas_desc(
+    uint64_t instance_gpu_addr,
+    uint64_t instance_len,
+    uint64_t instance_count
+) {
+    MTL4InstanceAccelerationStructureDescriptor *desc = [[MTL4InstanceAccelerationStructureDescriptor alloc] init];
+    desc.instanceDescriptorBuffer = MTL4BufferRangeMake(instance_gpu_addr, instance_len);
+    desc.instanceDescriptorStride = sizeof(bmv4_accel_instance_desc);
+    desc.instanceCount = (NSUInteger)instance_count;
+    desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirect;
+    desc.instanceTransformationMatrixLayout = MTLMatrixLayoutColumnMajor;
+    desc.usage = MTLAccelerationStructureUsageRefit;
+    return desc;
+}
+
+API_AVAILABLE(macos(26.0))
+static MTL4StaticLinkingDescriptor *bmv4_make_static_linking_desc(id<MTLLibrary> linked_lib, const uint8_t *names, uint64_t names_len, uint32_t is_private) {
+    if (!linked_lib || !names || names_len == 0) {
+        return nil;
+    }
+    NSMutableArray<MTL4FunctionDescriptor *> *arr = [[NSMutableArray alloc] init];
+    uint64_t start = 0;
+    for (uint64_t i = 0; i <= names_len; i++) {
+        if (i == names_len || names[i] == '\n') {
+            if (i > start) {
+                NSString *nm = bmv4_ns_string(names + start, i - start);
+                if (nm.length > 0) {
+                    [arr addObject:bmv4_make_fn_desc(linked_lib, nm, nil)];
+                }
+            }
+            start = i + 1;
+        }
+    }
+    if (arr.count == 0) {
+        return nil;
+    }
+    MTL4StaticLinkingDescriptor *link = [[MTL4StaticLinkingDescriptor alloc] init];
+    if (is_private) {
+        link.privateFunctionDescriptors = arr;
+    } else {
+        link.functionDescriptors = arr;
+    }
+    return link;
 }
 
 static size_t bmv4_tensor_elem_size(uint32_t dt) {
@@ -690,54 +746,48 @@ bm_handle bmv4_mesh_pipeline_new(bm_handle compiler, bm_handle library, const ui
     }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+
 void bmv4_render_encoder_set_object_arg_table(bm_handle encoder, bm_handle table) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4RenderCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4ArgumentTable> tbl = bmv4_borrow(table);
-            if (enc && tbl) {
-                [enc setArgumentTable:tbl atStages:MTLRenderStageObject];
-            }
-        }
+    if (__builtin_expect(!encoder || !table, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4ArgumentTable> tbl = BMV4_BORROW(id<MTL4ArgumentTable>, table);
+    [enc setArgumentTable:tbl atStages:MTLRenderStageObject];
 }
 
 void bmv4_render_encoder_set_mesh_arg_table(bm_handle encoder, bm_handle table) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4RenderCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4ArgumentTable> tbl = bmv4_borrow(table);
-            if (enc && tbl) {
-                [enc setArgumentTable:tbl atStages:MTLRenderStageMesh];
-            }
-        }
+    if (__builtin_expect(!encoder || !table, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4ArgumentTable> tbl = BMV4_BORROW(id<MTL4ArgumentTable>, table);
+    [enc setArgumentTable:tbl atStages:MTLRenderStageMesh];
 }
 
 void bmv4_render_encoder_draw_mesh_threadgroups(bm_handle encoder, uint64_t gx, uint64_t gy, uint64_t gz, uint64_t ox, uint64_t oy, uint64_t oz, uint64_t mx, uint64_t my, uint64_t mz) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4RenderCommandEncoder> enc = bmv4_borrow(encoder);
-            if (enc) {
-                [enc drawMeshThreadgroups:MTLSizeMake((NSUInteger)gx, (NSUInteger)gy, (NSUInteger)gz)
-              threadsPerObjectThreadgroup:MTLSizeMake((NSUInteger)ox, (NSUInteger)oy, (NSUInteger)oz)
-                threadsPerMeshThreadgroup:MTLSizeMake((NSUInteger)mx, (NSUInteger)my, (NSUInteger)mz)];
-            }
-        }
+    if (__builtin_expect(!encoder, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    [enc drawMeshThreadgroups:MTLSizeMake((NSUInteger)gx, (NSUInteger)gy, (NSUInteger)gz)
+  threadsPerObjectThreadgroup:MTLSizeMake((NSUInteger)ox, (NSUInteger)oy, (NSUInteger)oz)
+    threadsPerMeshThreadgroup:MTLSizeMake((NSUInteger)mx, (NSUInteger)my, (NSUInteger)mz)];
 }
+
+#pragma clang diagnostic pop
 
 uint32_t bmv4_device_supports_raytracing(bm_handle device) {
-    @autoreleasepool {
-        id<MTLDevice> dev = bmv4_borrow(device);
-        if (!dev) {
-            return 0;
-        }
-        return dev.supportsRaytracing ? 1u : 0u;
+    id<MTLDevice> dev = bmv4_borrow(device);
+    if (!dev) {
+        return 0;
     }
+    return dev.supportsRaytracing ? 1u : 0u;
 }
 
-int32_t bmv4_triangle_blas_sizes(bm_handle device, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t *out_sizes) {
+int32_t bmv4_triangle_blas_sizes_full(bm_handle device, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t transform_gpu_addr, uint64_t transform_len, uint64_t *out_sizes) {
     @autoreleasepool {
         bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
@@ -750,8 +800,37 @@ int32_t bmv4_triangle_blas_sizes(bm_handle device, uint64_t vertex_gpu_addr, uin
                 bmv4_set_error(4, @"device does not support raytracing");
                 return 0;
             }
-            MTL4PrimitiveAccelerationStructureDescriptor *prim = bmv4_make_tri_blas_desc(vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type);
+            MTL4PrimitiveAccelerationStructureDescriptor *prim = bmv4_make_tri_blas_desc(vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type, transform_gpu_addr, transform_len);
             MTLAccelerationStructureSizes sizes = [dev accelerationStructureSizesWithDescriptor:prim];
+            out_sizes[0] = (uint64_t)sizes.accelerationStructureSize;
+            out_sizes[1] = (uint64_t)sizes.buildScratchBufferSize;
+            out_sizes[2] = (uint64_t)sizes.refitScratchBufferSize;
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+int32_t bmv4_triangle_blas_sizes(bm_handle device, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t *out_sizes) {
+    return bmv4_triangle_blas_sizes_full(device, vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type, 0, 0, out_sizes);
+}
+
+int32_t bmv4_instance_tlas_sizes(bm_handle device, uint64_t instance_gpu_addr, uint64_t instance_len, uint64_t instance_count, uint64_t *out_sizes) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTLDevice> dev = bmv4_borrow(device);
+            if (!dev || !out_sizes || instance_gpu_addr == 0 || instance_count == 0) {
+                bmv4_set_error(17, @"invalid TLAS size parameters");
+                return 0;
+            }
+            if (!dev.supportsRaytracing) {
+                bmv4_set_error(4, @"device does not support raytracing");
+                return 0;
+            }
+            MTL4InstanceAccelerationStructureDescriptor *desc = bmv4_make_tlas_desc(instance_gpu_addr, instance_len, instance_count);
+            MTLAccelerationStructureSizes sizes = [dev accelerationStructureSizesWithDescriptor:desc];
             out_sizes[0] = (uint64_t)sizes.accelerationStructureSize;
             out_sizes[1] = (uint64_t)sizes.buildScratchBufferSize;
             out_sizes[2] = (uint64_t)sizes.refitScratchBufferSize;
@@ -784,33 +863,64 @@ bm_handle bmv4_accel_struct_new(bm_handle device, uint64_t size) {
 }
 
 uint64_t bmv4_accel_struct_size(bm_handle as) {
-    @autoreleasepool {
-        id<MTLAccelerationStructure> obj = bmv4_borrow(as);
-        return obj ? (uint64_t)obj.size : 0;
-    }
+    id<MTLAccelerationStructure> obj = bmv4_borrow(as);
+    return obj ? (uint64_t)obj.size : 0;
 }
 
 uint64_t bmv4_accel_struct_resource_id(bm_handle as) {
-    @autoreleasepool {
-        id<MTLAccelerationStructure> obj = bmv4_borrow(as);
-        return obj ? obj.gpuResourceID._impl : 0;
-    }
+    id<MTLAccelerationStructure> obj = bmv4_borrow(as);
+    return obj ? obj.gpuResourceID._impl : 0;
 }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
 void bmv4_arg_table_set_accel_struct(bm_handle table, uint64_t resource_id, uint32_t index) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4ArgumentTable> tbl = bmv4_borrow(table);
-            if (tbl) {
-                MTLResourceID rid;
-                rid._impl = resource_id;
-                [tbl setResource:rid atBufferIndex:index];
-            }
-        }
+    if (__builtin_expect(!table, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4ArgumentTable> tbl = BMV4_BORROW(id<MTL4ArgumentTable>, table);
+    MTLResourceID rid;
+    rid._impl = resource_id;
+    [tbl setResource:rid atBufferIndex:index];
 }
 
-int32_t bmv4_compute_encoder_build_triangle_blas(bm_handle encoder, bm_handle as, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
+#pragma clang diagnostic pop
+
+int32_t bmv4_buffer_write_instance_descs(bm_handle buffer, uint64_t offset_bytes, const bmv4_accel_instance_desc *descs, uint64_t count) {
+    bmv4_clear_error();
+    id<MTLBuffer> buf = bmv4_borrow(buffer);
+    if (!buf) {
+        bmv4_set_error(2, @"invalid buffer handle");
+        return 0;
+    }
+    if (buf.storageMode != MTLStorageModeShared) {
+        bmv4_set_error(17, @"instance descriptor buffer requires Shared storage");
+        return 0;
+    }
+    uint64_t elem_size = sizeof(bmv4_accel_instance_desc);
+    if (count > UINT64_MAX / elem_size) {
+        bmv4_set_error(19, @"instance descriptor write overflow");
+        return 0;
+    }
+    uint64_t byte_len = count * elem_size;
+    uint64_t buf_len = (uint64_t)buf.length;
+    if (offset_bytes > buf_len || byte_len > buf_len - offset_bytes) {
+        bmv4_set_error(19, @"instance descriptor write exceeds buffer bounds");
+        return 0;
+    }
+    if (count == 0) {
+        return 1;
+    }
+    if (!descs) {
+        bmv4_set_error(17, @"instance descriptor array is null");
+        return 0;
+    }
+    memcpy((uint8_t *)buf.contents + offset_bytes, descs, (size_t)byte_len);
+    return 1;
+}
+
+int32_t bmv4_compute_encoder_build_triangle_blas_full(bm_handle encoder, bm_handle as, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t transform_gpu_addr, uint64_t transform_len, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
     @autoreleasepool {
         bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
@@ -820,8 +930,103 @@ int32_t bmv4_compute_encoder_build_triangle_blas(bm_handle encoder, bm_handle as
                 bmv4_set_error(17, @"invalid BLAS build parameters");
                 return 0;
             }
-            MTL4PrimitiveAccelerationStructureDescriptor *prim = bmv4_make_tri_blas_desc(vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type);
+            MTL4PrimitiveAccelerationStructureDescriptor *prim = bmv4_make_tri_blas_desc(vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type, transform_gpu_addr, transform_len);
             [enc buildAccelerationStructure:obj descriptor:prim scratchBuffer:MTL4BufferRangeMake(scratch_gpu_addr, scratch_len)];
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+int32_t bmv4_compute_encoder_build_triangle_blas(bm_handle encoder, bm_handle as, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
+    return bmv4_compute_encoder_build_triangle_blas_full(encoder, as, vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type, 0, 0, scratch_gpu_addr, scratch_len);
+}
+
+int32_t bmv4_compute_encoder_build_instance_tlas(bm_handle encoder, bm_handle tlas, uint64_t instance_gpu_addr, uint64_t instance_len, uint64_t instance_count, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+            id<MTLAccelerationStructure> obj = bmv4_borrow(tlas);
+            if (!enc || !obj || instance_gpu_addr == 0 || scratch_gpu_addr == 0 || instance_count == 0) {
+                bmv4_set_error(17, @"invalid TLAS build parameters");
+                return 0;
+            }
+            MTL4InstanceAccelerationStructureDescriptor *desc = bmv4_make_tlas_desc(instance_gpu_addr, instance_len, instance_count);
+            [enc buildAccelerationStructure:obj descriptor:desc scratchBuffer:MTL4BufferRangeMake(scratch_gpu_addr, scratch_len)];
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+void bmv4_compute_encoder_write_compacted_size(bm_handle encoder, bm_handle as, uint64_t dst_gpu_addr, uint64_t dst_len) {
+    if (@available(macOS 26.0, *)) {
+        id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+        id<MTLAccelerationStructure> obj = bmv4_borrow(as);
+        if (enc && obj && dst_gpu_addr != 0 && dst_len >= 8) {
+            [enc writeCompactedAccelerationStructureSize:obj toBuffer:MTL4BufferRangeMake(dst_gpu_addr, dst_len)];
+        }
+    }
+}
+
+void bmv4_compute_encoder_copy_and_compact_as(bm_handle encoder, bm_handle src_as, bm_handle dst_as) {
+    if (@available(macOS 26.0, *)) {
+        id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+        id<MTLAccelerationStructure> src = bmv4_borrow(src_as);
+        id<MTLAccelerationStructure> dst = bmv4_borrow(dst_as);
+        if (enc && src && dst) {
+            [enc copyAndCompactAccelerationStructure:src toAccelerationStructure:dst];
+        }
+    }
+}
+
+void bmv4_compute_encoder_copy_as(bm_handle encoder, bm_handle src_as, bm_handle dst_as) {
+    if (@available(macOS 26.0, *)) {
+        id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+        id<MTLAccelerationStructure> src = bmv4_borrow(src_as);
+        id<MTLAccelerationStructure> dst = bmv4_borrow(dst_as);
+        if (enc && src && dst) {
+            [enc copyAccelerationStructure:src toAccelerationStructure:dst];
+        }
+    }
+}
+
+int32_t bmv4_compute_encoder_refit_triangle_blas(bm_handle encoder, bm_handle src_as, bm_handle dst_as, uint64_t vertex_gpu_addr, uint64_t vertex_len, uint64_t vertex_stride, uint64_t triangle_count, uint64_t index_gpu_addr, uint64_t index_len, uint32_t index_type, uint64_t transform_gpu_addr, uint64_t transform_len, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+            id<MTLAccelerationStructure> src = bmv4_borrow(src_as);
+            id<MTLAccelerationStructure> dst = bmv4_borrow(dst_as);
+            if (!enc || !src || vertex_gpu_addr == 0 || triangle_count == 0) {
+                bmv4_set_error(17, @"invalid BLAS refit parameters");
+                return 0;
+            }
+            MTL4PrimitiveAccelerationStructureDescriptor *prim = bmv4_make_tri_blas_desc(vertex_gpu_addr, vertex_len, vertex_stride, triangle_count, index_gpu_addr, index_len, index_type, transform_gpu_addr, transform_len);
+            [enc refitAccelerationStructure:src descriptor:prim destination:dst scratchBuffer:MTL4BufferRangeMake(scratch_gpu_addr, scratch_len)];
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+int32_t bmv4_compute_encoder_refit_instance_tlas(bm_handle encoder, bm_handle src_as, bm_handle dst_as, uint64_t instance_gpu_addr, uint64_t instance_len, uint64_t instance_count, uint64_t scratch_gpu_addr, uint64_t scratch_len) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
+            id<MTLAccelerationStructure> src = bmv4_borrow(src_as);
+            id<MTLAccelerationStructure> dst = bmv4_borrow(dst_as);
+            if (!enc || !src || instance_gpu_addr == 0 || instance_count == 0) {
+                bmv4_set_error(17, @"invalid TLAS refit parameters");
+                return 0;
+            }
+            MTL4InstanceAccelerationStructureDescriptor *desc = bmv4_make_tlas_desc(instance_gpu_addr, instance_len, instance_count);
+            [enc refitAccelerationStructure:src descriptor:desc destination:dst scratchBuffer:MTL4BufferRangeMake(scratch_gpu_addr, scratch_len)];
             return 1;
         }
         bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
@@ -1040,59 +1245,404 @@ uint64_t bmv4_ml_pipeline_intermediates_size(bm_handle pipeline) {
     }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+
 bm_handle bmv4_ml_encoder_begin(bm_handle cmd_buf) {
+    if (__builtin_expect(!cmd_buf, 0)) {
+        bmv4_set_error(2, @"invalid command buffer handle");
+        return 0;
+    }
+    __unsafe_unretained id<MTL4CommandBuffer> cb = BMV4_BORROW(id<MTL4CommandBuffer>, cmd_buf);
+    bm_handle h = (bm_handle)(uintptr_t)(__bridge_retained void *)[cb machineLearningCommandEncoder];
+    if (__builtin_expect(!h, 0)) {
+        bmv4_set_error(6, @"failed to create machine learning command encoder");
+    }
+    return h;
+}
+
+void bmv4_ml_encoder_set_pipeline(bm_handle encoder, bm_handle pipeline) {
+    if (__builtin_expect(!encoder || !pipeline, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4MachineLearningCommandEncoder> enc = BMV4_BORROW(id<MTL4MachineLearningCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4MachineLearningPipelineState> pso = BMV4_BORROW(id<MTL4MachineLearningPipelineState>, pipeline);
+    [enc setPipelineState:pso];
+}
+
+void bmv4_ml_encoder_set_arg_table(bm_handle encoder, bm_handle table) {
+    if (__builtin_expect(!encoder, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4MachineLearningCommandEncoder> enc = BMV4_BORROW(id<MTL4MachineLearningCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4ArgumentTable> tbl = BMV4_BORROW(id<MTL4ArgumentTable>, table);
+    [enc setArgumentTable:tbl];
+}
+
+int32_t bmv4_ml_encoder_dispatch_network(bm_handle encoder, bm_handle heap) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (__builtin_expect(!encoder || !heap, 0)) {
+            bmv4_set_error(2, @"invalid ML encoder or heap handle");
+            return 0;
+        }
+        __unsafe_unretained id<MTL4MachineLearningCommandEncoder> enc = BMV4_BORROW(id<MTL4MachineLearningCommandEncoder>, encoder);
+        __unsafe_unretained id<MTLHeap> h = BMV4_BORROW(id<MTLHeap>, heap);
+        @try {
+            [enc dispatchNetworkWithIntermediatesHeap:h];
+        } @catch (NSException *ex) {
+            bmv4_set_error(17, ex.reason ? ex.reason : @"failed to dispatch ML network");
+            return 0;
+        }
+        return 1;
+    }
+}
+
+void bmv4_ml_encoder_end(bm_handle encoder) {
+    if (__builtin_expect(!encoder, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4MachineLearningCommandEncoder> enc = BMV4_BORROW(id<MTL4MachineLearningCommandEncoder>, encoder);
+    [enc endEncoding];
+}
+
+void bmv4_ml_encoder_end_release(bm_handle encoder) {
+    if (__builtin_expect(encoder == 0, 0)) {
+        return;
+    }
+    id<MTL4MachineLearningCommandEncoder> enc = (__bridge_transfer id<MTL4MachineLearningCommandEncoder>)(void *)(uintptr_t)encoder;
+    [enc endEncoding];
+}
+
+#pragma clang diagnostic pop
+
+bm_handle bmv4_tile_pipeline_new(bm_handle compiler, bm_handle library, const uint8_t *tile_name, uint64_t tile_len, uint32_t pixel_format, uint32_t sample_count, uint32_t matches_tile_size, uint64_t max_threads) {
     @autoreleasepool {
         bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
-            id<MTL4CommandBuffer> cb = bmv4_borrow(cmd_buf);
-            if (!cb) {
-                bmv4_set_error(2, @"invalid command buffer handle");
+            id<MTL4Compiler> comp = bmv4_borrow(compiler);
+            id<MTLLibrary> lib = bmv4_borrow(library);
+            if (!comp || !lib || !tile_name || tile_len == 0) {
+                bmv4_set_error(2, @"invalid compiler, library, or tile function name");
                 return 0;
             }
-            id<MTL4MachineLearningCommandEncoder> enc = [cb machineLearningCommandEncoder];
-            if (!enc) {
-                bmv4_set_error(6, @"failed to create machine learning command encoder");
+            MTL4TileRenderPipelineDescriptor *desc = [[MTL4TileRenderPipelineDescriptor alloc] init];
+            desc.tileFunctionDescriptor = bmv4_make_fn_desc(lib, bmv4_ns_string(tile_name, tile_len), nil);
+            desc.colorAttachments[0].pixelFormat = (MTLPixelFormat)pixel_format;
+            desc.rasterSampleCount = sample_count == 0u ? 1u : (NSUInteger)sample_count;
+            desc.threadgroupSizeMatchesTileSize = matches_tile_size != 0u;
+            if (max_threads > 0) {
+                desc.maxTotalThreadsPerThreadgroup = (NSUInteger)max_threads;
+            }
+            NSError *err = nil;
+            id<MTLRenderPipelineState> pso = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&err];
+            if (!pso) {
+                bmv4_set_error(16, err ? err.localizedDescription : @"failed to create tile render pipeline");
                 return 0;
             }
-            return bmv4_retain(enc);
+            return bmv4_retain(pso);
         }
         bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
         return 0;
     }
 }
 
-void bmv4_ml_encoder_set_pipeline(bm_handle encoder, bm_handle pipeline) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+
+void bmv4_render_encoder_set_tile_arg_table(bm_handle encoder, bm_handle table) {
+    if (__builtin_expect(!encoder || !table, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4ArgumentTable> tbl = BMV4_BORROW(id<MTL4ArgumentTable>, table);
+    [enc setArgumentTable:tbl atStages:MTLRenderStageTile];
+}
+
+void bmv4_render_encoder_dispatch_threads_per_tile(bm_handle encoder, uint64_t w, uint64_t h) {
+    if (__builtin_expect(!encoder, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    [enc dispatchThreadsPerTile:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)];
+}
+
+uint64_t bmv4_render_encoder_tile_width(bm_handle encoder) {
+    if (__builtin_expect(!encoder, 0)) {
+        return 0;
+    }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    return (uint64_t)enc.tileWidth;
+}
+
+uint64_t bmv4_render_encoder_tile_height(bm_handle encoder) {
+    if (__builtin_expect(!encoder, 0)) {
+        return 0;
+    }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    return (uint64_t)enc.tileHeight;
+}
+
+#pragma clang diagnostic pop
+
+bm_handle bmv4_binary_function_new(bm_handle compiler, bm_handle library, const uint8_t *fn_name, uint64_t fn_len, uint64_t options) {
     @autoreleasepool {
+        bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
-            id<MTL4MachineLearningCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4MachineLearningPipelineState> pso = bmv4_borrow(pipeline);
-            if (enc && pso) {
-                [enc setPipelineState:pso];
+            id<MTL4Compiler> comp = bmv4_borrow(compiler);
+            id<MTLLibrary> lib = bmv4_borrow(library);
+            if (!comp || !lib || !fn_name || fn_len == 0) {
+                bmv4_set_error(2, @"invalid compiler, library, or binary function name");
+                return 0;
             }
+            NSString *name = bmv4_ns_string(fn_name, fn_len);
+            MTL4BinaryFunctionDescriptor *desc = [[MTL4BinaryFunctionDescriptor alloc] init];
+            desc.name = name;
+            desc.functionDescriptor = bmv4_make_fn_desc(lib, name, nil);
+            desc.options = (MTL4BinaryFunctionOptions)options;
+            NSError *err = nil;
+            id<MTL4BinaryFunction> bf = [comp newBinaryFunctionWithDescriptor:desc compilerTaskOptions:nil error:&err];
+            if (!bf) {
+                bmv4_set_error(13, err ? err.localizedDescription : @"failed to compile MTL4BinaryFunction");
+                return 0;
+            }
+            return bmv4_retain(bf);
         }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
     }
 }
 
-void bmv4_ml_encoder_set_arg_table(bm_handle encoder, bm_handle table) {
+uint32_t bmv4_binary_function_type(bm_handle bf) {
+    if (@available(macOS 26.0, *)) {
+        id<MTL4BinaryFunction> fn = bmv4_borrow(bf);
+        return fn ? (uint32_t)fn.functionType : 0u;
+    }
+    return 0u;
+}
+
+bm_handle bmv4_compute_pipeline_new_linked(bm_handle compiler, bm_handle library, const uint8_t *fn_name, uint64_t fn_len, bm_handle linked_library, const uint8_t *linked_names, uint64_t linked_names_len, uint32_t is_private) {
     @autoreleasepool {
+        bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
-            id<MTL4MachineLearningCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4ArgumentTable> tbl = bmv4_borrow(table);
-            if (enc) {
-                [enc setArgumentTable:tbl];
+            id<MTL4Compiler> comp = bmv4_borrow(compiler);
+            id<MTLLibrary> lib = bmv4_borrow(library);
+            id<MTLLibrary> llib = bmv4_borrow(linked_library);
+            if (!comp || !lib || !llib || !fn_name || fn_len == 0) {
+                bmv4_set_error(2, @"invalid compiler, library, or function name");
+                return 0;
             }
+            MTL4ComputePipelineDescriptor *desc = [[MTL4ComputePipelineDescriptor alloc] init];
+            desc.computeFunctionDescriptor = bmv4_make_fn_desc(lib, bmv4_ns_string(fn_name, fn_len), nil);
+            desc.staticLinkingDescriptor = bmv4_make_static_linking_desc(llib, linked_names, linked_names_len, is_private);
+            NSError *err = nil;
+            id<MTLComputePipelineState> pso = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&err];
+            if (!pso) {
+                bmv4_set_error(15, err ? err.localizedDescription : @"failed to create linked compute pipeline");
+                return 0;
+            }
+            return bmv4_retain(pso);
         }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
     }
 }
 
-void bmv4_ml_encoder_end(bm_handle encoder) {
+bm_handle bmv4_render_pipeline_new_linked(bm_handle compiler, bm_handle library, const uint8_t *vs_name, uint64_t vs_len, const uint8_t *fs_name, uint64_t fs_len, uint32_t pixel_format, bm_handle linked_library, const uint8_t *linked_names, uint64_t linked_names_len, uint32_t is_private) {
     @autoreleasepool {
+        bmv4_clear_error();
         if (@available(macOS 26.0, *)) {
-            id<MTL4MachineLearningCommandEncoder> enc = bmv4_borrow(encoder);
-            if (enc) {
-                [enc endEncoding];
+            id<MTL4Compiler> comp = bmv4_borrow(compiler);
+            id<MTLLibrary> lib = bmv4_borrow(library);
+            id<MTLLibrary> llib = bmv4_borrow(linked_library);
+            if (!comp || !lib || !llib || !vs_name || vs_len == 0) {
+                bmv4_set_error(2, @"invalid compiler, library, or vertex name");
+                return 0;
             }
+            MTL4RenderPipelineDescriptor *desc = bmv4_make_render_desc(lib, bmv4_ns_string(vs_name, vs_len), nil, bmv4_ns_string(fs_name, fs_len), nil, pixel_format);
+            MTL4StaticLinkingDescriptor *link = bmv4_make_static_linking_desc(llib, linked_names, linked_names_len, is_private);
+            if (link) {
+                desc.vertexStaticLinkingDescriptor = link;
+                desc.fragmentStaticLinkingDescriptor = link;
+            }
+            NSError *err = nil;
+            id<MTLRenderPipelineState> pso = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:&err];
+            if (!pso) {
+                bmv4_set_error(16, err ? err.localizedDescription : @"failed to create linked render pipeline");
+                return 0;
+            }
+            return bmv4_retain(pso);
         }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+bm_handle bmv4_compute_pipeline_new_binary_linked(bm_handle compiler, bm_handle library, const uint8_t *fn_name, uint64_t fn_len, const uint64_t *binary_fns, uint64_t count, uint64_t max_call_stack_depth) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTL4Compiler> comp = bmv4_borrow(compiler);
+            id<MTLLibrary> lib = bmv4_borrow(library);
+            if (!comp || !lib || !fn_name || fn_len == 0) {
+                bmv4_set_error(2, @"invalid compiler, library, or function name");
+                return 0;
+            }
+            MTL4ComputePipelineDescriptor *desc = [[MTL4ComputePipelineDescriptor alloc] init];
+            desc.computeFunctionDescriptor = bmv4_make_fn_desc(lib, bmv4_ns_string(fn_name, fn_len), nil);
+            desc.supportBinaryLinking = YES;
+            MTL4PipelineStageDynamicLinkingDescriptor *dyn = [[MTL4PipelineStageDynamicLinkingDescriptor alloc] init];
+            if (max_call_stack_depth > 0) {
+                dyn.maxCallStackDepth = (NSUInteger)max_call_stack_depth;
+            }
+            if (binary_fns && count > 0) {
+                NSMutableArray<id<MTL4BinaryFunction>> *arr = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)count];
+                for (uint64_t i = 0; i < count; i++) {
+                    id<MTL4BinaryFunction> bf = bmv4_borrow(binary_fns[i]);
+                    if (bf) {
+                        [arr addObject:bf];
+                    }
+                }
+                dyn.binaryLinkedFunctions = arr;
+            }
+            NSError *err = nil;
+            id<MTLComputePipelineState> pso = [comp newComputePipelineStateWithDescriptor:desc dynamicLinkingDescriptor:dyn compilerTaskOptions:nil error:&err];
+            if (!pso) {
+                bmv4_set_error(15, err ? err.localizedDescription : @"failed to create binary-linked compute pipeline");
+                return 0;
+            }
+            return bmv4_retain(pso);
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+bm_handle bmv4_visible_function_table_new(bm_handle pipeline, uint64_t count) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        id<MTLComputePipelineState> pso = bmv4_borrow(pipeline);
+        if (!pso || count == 0) {
+            bmv4_set_error(17, @"invalid compute pipeline or visible function table count");
+            return 0;
+        }
+        MTLVisibleFunctionTableDescriptor *desc = [[MTLVisibleFunctionTableDescriptor alloc] init];
+        desc.functionCount = (NSUInteger)count;
+        id<MTLVisibleFunctionTable> vft = [pso newVisibleFunctionTableWithDescriptor:desc];
+        if (!vft) {
+            bmv4_set_error(15, @"failed to create MTLVisibleFunctionTable");
+            return 0;
+        }
+        return bmv4_retain(vft);
+    }
+}
+
+uint64_t bmv4_visible_function_table_resource_id(bm_handle table) {
+    __unsafe_unretained id<MTLVisibleFunctionTable> vft = BMV4_BORROW(id<MTLVisibleFunctionTable>, table);
+    return vft ? vft.gpuResourceID._impl : 0;
+}
+
+int32_t bmv4_visible_function_table_set_name(bm_handle table, bm_handle pipeline, const uint8_t *name, uint64_t name_len, uint64_t index) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTLVisibleFunctionTable> vft = bmv4_borrow(table);
+            id<MTLComputePipelineState> pso = bmv4_borrow(pipeline);
+            if (!vft || !pso || !name || name_len == 0) {
+                bmv4_set_error(2, @"invalid visible function table, pipeline, or function name");
+                return 0;
+            }
+            id<MTLFunctionHandle> fh = [pso functionHandleWithName:bmv4_ns_string(name, name_len)];
+            if (!fh) {
+                bmv4_set_error(15, @"function handle not found in pipeline");
+                return 0;
+            }
+            [vft setFunction:fh atIndex:(NSUInteger)index];
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+int32_t bmv4_visible_function_table_set_binary(bm_handle table, bm_handle pipeline, bm_handle binary_fn, uint64_t index) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        if (@available(macOS 26.0, *)) {
+            id<MTLVisibleFunctionTable> vft = bmv4_borrow(table);
+            id<MTLComputePipelineState> pso = bmv4_borrow(pipeline);
+            id<MTL4BinaryFunction> bf = bmv4_borrow(binary_fn);
+            if (!vft || !pso || !bf) {
+                bmv4_set_error(2, @"invalid visible function table, pipeline, or binary function");
+                return 0;
+            }
+            id<MTLFunctionHandle> fh = [pso functionHandleWithBinaryFunction:bf];
+            if (!fh) {
+                bmv4_set_error(15, @"binary function handle not found in pipeline");
+                return 0;
+            }
+            [vft setFunction:fh atIndex:(NSUInteger)index];
+            return 1;
+        }
+        bmv4_set_error(4, @"Metal 4 requires macOS 26.0+");
+        return 0;
+    }
+}
+
+bm_handle bmv4_heap_new(bm_handle device, uint64_t size, uint32_t storage_mode, uint32_t heap_type) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        id<MTLDevice> dev = bmv4_borrow(device);
+        if (!dev || size == 0) {
+            bmv4_set_error(17, @"invalid device or heap size");
+            return 0;
+        }
+        if (storage_mode != 0u && storage_mode != 2u) {
+            bmv4_set_error(17, @"unsupported heap storage mode");
+            return 0;
+        }
+        if (heap_type > 1u) {
+            bmv4_set_error(17, @"unsupported heap type");
+            return 0;
+        }
+        MTLHeapDescriptor *desc = [[MTLHeapDescriptor alloc] init];
+        desc.size = (NSUInteger)size;
+        desc.storageMode = storage_mode == 2u ? MTLStorageModePrivate : MTLStorageModeShared;
+        desc.type = (MTLHeapType)heap_type;
+        id<MTLHeap> heap = [dev newHeapWithDescriptor:desc];
+        if (!heap) {
+            bmv4_set_error(9, @"failed to create MTLHeap");
+            return 0;
+        }
+        return bmv4_retain(heap);
+    }
+}
+
+uint64_t bmv4_heap_size(bm_handle heap) {
+    id<MTLHeap> h = bmv4_borrow(heap);
+    return h ? (uint64_t)h.size : 0;
+}
+
+uint64_t bmv4_heap_used_size(bm_handle heap) {
+    id<MTLHeap> h = bmv4_borrow(heap);
+    return h ? (uint64_t)h.usedSize : 0;
+}
+
+bm_handle bmv4_heap_new_buffer(bm_handle heap, uint64_t len_bytes, uint32_t storage_mode) {
+    @autoreleasepool {
+        bmv4_clear_error();
+        id<MTLHeap> h = bmv4_borrow(heap);
+        if (!h || len_bytes == 0) {
+            bmv4_set_error(17, @"invalid heap or buffer length");
+            return 0;
+        }
+        MTLResourceOptions opts = storage_mode == 2u ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
+        id<MTLBuffer> buf = [h newBufferWithLength:(NSUInteger)len_bytes options:opts];
+        if (!buf) {
+            bmv4_set_error(9, @"failed to sub-allocate MTLBuffer from heap");
+            return 0;
+        }
+        return bmv4_retain(buf);
     }
 }
 
@@ -1122,45 +1672,43 @@ bm_handle bmv4_timestamp_heap_new(bm_handle device, uint64_t count) {
 }
 
 uint64_t bmv4_timestamp_heap_count(bm_handle heap) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            return h ? (uint64_t)h.count : 0;
-        }
-        return 0;
+    if (@available(macOS 26.0, *)) {
+        __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+        return h ? (uint64_t)h.count : 0;
     }
+    return 0;
 }
 
 uint64_t bmv4_timestamp_frequency(bm_handle device) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTLDevice> dev = bmv4_borrow(device);
-            return dev ? [dev queryTimestampFrequency] : 0;
-        }
-        return 0;
+    if (@available(macOS 26.0, *)) {
+        __unsafe_unretained id<MTLDevice> dev = BMV4_BORROW(id<MTLDevice>, device);
+        return dev ? [dev queryTimestampFrequency] : 0;
     }
+    return 0;
 }
 
 uint64_t bmv4_counter_entry_size(bm_handle device) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTLDevice> dev = bmv4_borrow(device);
-            return dev ? (uint64_t)[dev sizeOfCounterHeapEntry:MTL4CounterHeapTypeTimestamp] : 0;
-        }
-        return 0;
+    if (@available(macOS 26.0, *)) {
+        __unsafe_unretained id<MTLDevice> dev = BMV4_BORROW(id<MTLDevice>, device);
+        return dev ? (uint64_t)[dev sizeOfCounterHeapEntry:MTL4CounterHeapTypeTimestamp] : 0;
+    }
+    return 0;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+
+void bmv4_counter_heap_invalidate(bm_handle heap, uint64_t start, uint64_t count) {
+    if (__builtin_expect(!heap || count == 0, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+    if (start < h.count && count <= h.count - start) {
+        [h invalidateCounterRange:NSMakeRange((NSUInteger)start, (NSUInteger)count)];
     }
 }
 
-void bmv4_counter_heap_invalidate(bm_handle heap, uint64_t start, uint64_t count) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            if (h && count > 0 && start < h.count && count <= h.count - start) {
-                [h invalidateCounterRange:NSMakeRange((NSUInteger)start, (NSUInteger)count)];
-            }
-        }
-    }
-}
+#pragma clang diagnostic pop
 
 int32_t bmv4_timestamp_heap_resolve(bm_handle heap, uint64_t start, uint64_t count, uint64_t *out_ticks) {
     @autoreleasepool {
@@ -1187,57 +1735,58 @@ int32_t bmv4_timestamp_heap_resolve(bm_handle heap, uint64_t start, uint64_t cou
     }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+
 void bmv4_cmd_buf_write_timestamp(bm_handle cmd_buf, bm_handle heap, uint64_t index) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4CommandBuffer> cb = bmv4_borrow(cmd_buf);
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            if (cb && h && index < h.count) {
-                [cb writeTimestampIntoHeap:h atIndex:(NSUInteger)index];
-            }
-        }
+    if (__builtin_expect(!cmd_buf || !heap, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4CommandBuffer> cb = BMV4_BORROW(id<MTL4CommandBuffer>, cmd_buf);
+    __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+    [cb writeTimestampIntoHeap:h atIndex:(NSUInteger)index];
+}
+
+void bmv4_cmd_buf_resolve_counter_heap_fenced(bm_handle cmd_buf, bm_handle heap, uint64_t start, uint64_t count, bm_handle buffer, uint64_t offset, bm_handle wait_fence, bm_handle update_fence) {
+    if (__builtin_expect(!cmd_buf || !heap || !buffer || count == 0, 0)) {
+        return;
+    }
+    __unsafe_unretained id<MTL4CommandBuffer> cb = BMV4_BORROW(id<MTL4CommandBuffer>, cmd_buf);
+    __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+    __unsafe_unretained id<MTLBuffer> buf = BMV4_BORROW(id<MTLBuffer>, buffer);
+    __unsafe_unretained id<MTLFence> wf = BMV4_BORROW(id<MTLFence>, wait_fence);
+    __unsafe_unretained id<MTLFence> uf = BMV4_BORROW(id<MTLFence>, update_fence);
+    if (start < h.count && count <= h.count - start && offset < buf.length) {
+        MTL4BufferRange range = MTL4BufferRangeMake(buf.gpuAddress + offset, buf.length - offset);
+        [cb resolveCounterHeap:h withRange:NSMakeRange((NSUInteger)start, (NSUInteger)count) intoBuffer:range waitFence:wf updateFence:uf];
     }
 }
 
 void bmv4_cmd_buf_resolve_counter_heap(bm_handle cmd_buf, bm_handle heap, uint64_t start, uint64_t count, bm_handle buffer, uint64_t offset) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4CommandBuffer> cb = bmv4_borrow(cmd_buf);
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            id<MTLBuffer> buf = bmv4_borrow(buffer);
-            if (cb && h && buf && count > 0 && start < h.count && count <= h.count - start && offset < buf.length) {
-                MTL4BufferRange range = MTL4BufferRangeMake(buf.gpuAddress + offset, buf.length - offset);
-                [cb resolveCounterHeap:h withRange:NSMakeRange((NSUInteger)start, (NSUInteger)count) intoBuffer:range waitFence:nil updateFence:nil];
-            }
-        }
-    }
+    bmv4_cmd_buf_resolve_counter_heap_fenced(cmd_buf, heap, start, count, buffer, offset, 0, 0);
 }
 
 void bmv4_compute_encoder_write_timestamp(bm_handle encoder, bm_handle heap, uint64_t index, uint32_t precise) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4ComputeCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            if (enc && h && index < h.count) {
-                MTL4TimestampGranularity g = precise ? MTL4TimestampGranularityPrecise : MTL4TimestampGranularityRelaxed;
-                [enc writeTimestampWithGranularity:g intoHeap:h atIndex:(NSUInteger)index];
-            }
-        }
+    if (__builtin_expect(!encoder || !heap, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4ComputeCommandEncoder> enc = BMV4_BORROW(id<MTL4ComputeCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+    MTL4TimestampGranularity g = precise ? MTL4TimestampGranularityPrecise : MTL4TimestampGranularityRelaxed;
+    [enc writeTimestampWithGranularity:g intoHeap:h atIndex:(NSUInteger)index];
 }
 
 void bmv4_render_encoder_write_timestamp(bm_handle encoder, bm_handle heap, uint64_t index, uint64_t stage, uint32_t precise) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            id<MTL4RenderCommandEncoder> enc = bmv4_borrow(encoder);
-            id<MTL4CounterHeap> h = bmv4_borrow(heap);
-            if (enc && h && index < h.count) {
-                MTL4TimestampGranularity g = precise ? MTL4TimestampGranularityPrecise : MTL4TimestampGranularityRelaxed;
-                [enc writeTimestampWithGranularity:g afterStage:(MTLRenderStages)stage intoHeap:h atIndex:(NSUInteger)index];
-            }
-        }
+    if (__builtin_expect(!encoder || !heap, 0)) {
+        return;
     }
+    __unsafe_unretained id<MTL4RenderCommandEncoder> enc = BMV4_BORROW(id<MTL4RenderCommandEncoder>, encoder);
+    __unsafe_unretained id<MTL4CounterHeap> h = BMV4_BORROW(id<MTL4CounterHeap>, heap);
+    MTL4TimestampGranularity g = precise ? MTL4TimestampGranularityPrecise : MTL4TimestampGranularityRelaxed;
+    [enc writeTimestampWithGranularity:g afterStage:(MTLRenderStages)stage intoHeap:h atIndex:(NSUInteger)index];
 }
+
+#pragma clang diagnostic pop
 
 bm_handle bmv4_iosurface_new(uint32_t pixel_format, uint64_t width, uint64_t height) {
     @autoreleasepool {
@@ -1275,76 +1824,64 @@ bm_handle bmv4_iosurface_new(uint32_t pixel_format, uint64_t width, uint64_t hei
 }
 
 uint64_t bmv4_iosurface_width(bm_handle surface) {
-    @autoreleasepool {
-        BMV4IOSurface *wrap = bmv4_borrow(surface);
-        return wrap ? wrap->width : 0;
-    }
+    __unsafe_unretained BMV4IOSurface *wrap = BMV4_BORROW(BMV4IOSurface *, surface);
+    return wrap ? wrap->width : 0;
 }
 
 uint64_t bmv4_iosurface_height(bm_handle surface) {
-    @autoreleasepool {
-        BMV4IOSurface *wrap = bmv4_borrow(surface);
-        return wrap ? wrap->height : 0;
-    }
+    __unsafe_unretained BMV4IOSurface *wrap = BMV4_BORROW(BMV4IOSurface *, surface);
+    return wrap ? wrap->height : 0;
 }
 
 uint64_t bmv4_iosurface_bytes_per_row(bm_handle surface) {
-    @autoreleasepool {
-        BMV4IOSurface *wrap = bmv4_borrow(surface);
-        return wrap ? wrap->bytes_per_row : 0;
-    }
+    __unsafe_unretained BMV4IOSurface *wrap = BMV4_BORROW(BMV4IOSurface *, surface);
+    return wrap ? wrap->bytes_per_row : 0;
 }
 
 int32_t bmv4_iosurface_write(bm_handle surface, const uint8_t *src, uint64_t len) {
-    @autoreleasepool {
-        bmv4_clear_error();
-        BMV4IOSurface *wrap = bmv4_borrow(surface);
-        if (!wrap || !wrap->surface || !src) {
-            bmv4_set_error(2, @"invalid IOSurface or source buffer");
-            return 0;
-        }
-        uint64_t row_bytes = wrap->width * wrap->bytes_per_pixel;
-        if (len < row_bytes * wrap->height) {
-            bmv4_set_error(19, @"source buffer too small for IOSurface write");
-            return 0;
-        }
-        if (IOSurfaceLock(wrap->surface, 0, NULL) != 0) {
-            bmv4_set_error(10, @"IOSurfaceLock failed");
-            return 0;
-        }
-        uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(wrap->surface);
-        for (uint64_t y = 0; y < wrap->height; y++) {
-            memcpy(base + y * wrap->bytes_per_row, src + y * row_bytes, (size_t)row_bytes);
-        }
-        IOSurfaceUnlock(wrap->surface, 0, NULL);
-        return 1;
+    __unsafe_unretained BMV4IOSurface *wrap = BMV4_BORROW(BMV4IOSurface *, surface);
+    if (__builtin_expect(!wrap || !wrap->surface || !src, 0)) {
+        bmv4_set_error(2, @"invalid IOSurface or source buffer");
+        return 0;
     }
+    uint64_t row_bytes = wrap->width * wrap->bytes_per_pixel;
+    if (__builtin_expect(len < row_bytes * wrap->height, 0)) {
+        bmv4_set_error(19, @"source buffer too small for IOSurface write");
+        return 0;
+    }
+    if (IOSurfaceLock(wrap->surface, 0, NULL) != 0) {
+        bmv4_set_error(10, @"IOSurfaceLock failed");
+        return 0;
+    }
+    uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(wrap->surface);
+    for (uint64_t y = 0; y < wrap->height; y++) {
+        memcpy(base + y * wrap->bytes_per_row, src + y * row_bytes, (size_t)row_bytes);
+    }
+    IOSurfaceUnlock(wrap->surface, 0, NULL);
+    return 1;
 }
 
 int32_t bmv4_iosurface_read(bm_handle surface, uint8_t *dst, uint64_t len) {
-    @autoreleasepool {
-        bmv4_clear_error();
-        BMV4IOSurface *wrap = bmv4_borrow(surface);
-        if (!wrap || !wrap->surface || !dst) {
-            bmv4_set_error(2, @"invalid IOSurface or destination buffer");
-            return 0;
-        }
-        uint64_t row_bytes = wrap->width * wrap->bytes_per_pixel;
-        if (len < row_bytes * wrap->height) {
-            bmv4_set_error(19, @"destination buffer too small for IOSurface read");
-            return 0;
-        }
-        if (IOSurfaceLock(wrap->surface, kIOSurfaceLockReadOnly, NULL) != 0) {
-            bmv4_set_error(10, @"IOSurfaceLock failed");
-            return 0;
-        }
-        const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(wrap->surface);
-        for (uint64_t y = 0; y < wrap->height; y++) {
-            memcpy(dst + y * row_bytes, base + y * wrap->bytes_per_row, (size_t)row_bytes);
-        }
-        IOSurfaceUnlock(wrap->surface, kIOSurfaceLockReadOnly, NULL);
-        return 1;
+    __unsafe_unretained BMV4IOSurface *wrap = BMV4_BORROW(BMV4IOSurface *, surface);
+    if (__builtin_expect(!wrap || !wrap->surface || !dst, 0)) {
+        bmv4_set_error(2, @"invalid IOSurface or destination buffer");
+        return 0;
     }
+    uint64_t row_bytes = wrap->width * wrap->bytes_per_pixel;
+    if (__builtin_expect(len < row_bytes * wrap->height, 0)) {
+        bmv4_set_error(19, @"destination buffer too small for IOSurface read");
+        return 0;
+    }
+    if (IOSurfaceLock(wrap->surface, kIOSurfaceLockReadOnly, NULL) != 0) {
+        bmv4_set_error(10, @"IOSurfaceLock failed");
+        return 0;
+    }
+    const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(wrap->surface);
+    for (uint64_t y = 0; y < wrap->height; y++) {
+        memcpy(dst + y * row_bytes, base + y * wrap->bytes_per_row, (size_t)row_bytes);
+    }
+    IOSurfaceUnlock(wrap->surface, kIOSurfaceLockReadOnly, NULL);
+    return 1;
 }
 
 bm_handle bmv4_texture_from_iosurface(bm_handle device, bm_handle surface, uint32_t pixel_format, uint32_t usage) {

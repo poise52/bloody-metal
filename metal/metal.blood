@@ -7,10 +7,11 @@ pub linear struct CommandAllocator { priv raw: u64 }
 pub linear struct CommandBuffer { priv raw: u64 }
 pub linear struct ResidencySet { priv raw: u64 }
 pub linear struct ArgumentTable { priv raw: u64 }
-pub linear struct Buffer { priv raw: u64 }
+pub linear struct Buffer { priv raw: u64, priv gpu_addr: u64, priv byte_len: u64 }
 pub linear struct Texture { priv raw: u64 }
 pub linear struct Sampler { priv raw: u64 }
 pub linear struct SharedEvent { priv raw: u64 }
+pub linear struct Fence { priv raw: u64 }
 pub linear struct Compiler { priv raw: u64 }
 pub linear struct Library { priv raw: u64 }
 pub linear struct ComputePipeline { priv raw: u64 }
@@ -26,6 +27,16 @@ pub struct TextureView { priv raw: u64 }
 pub struct DrawableHandle { priv raw: u64 }
 @derive(Copy, Eq)
 pub struct ResourceId { priv raw: u64 }
+@derive(Copy, Eq)
+pub struct FenceView { priv raw: u64 }
+@derive(Copy, Eq)
+pub struct BufferView { priv gpu_addr: u64, priv byte_len: u64 }
+
+priv fn buffer_from_raw(raw: u64) -> Buffer needs { MetalSys } {
+    let gpu_addr = MetalSys.buffer_gpu_address(raw)
+    let byte_len = MetalSys.buffer_length(raw)
+    Buffer { raw, gpu_addr, byte_len }
+}
 
 pub fn TextureView.from_handle(raw: u64) -> TextureView {
     TextureView { raw }
@@ -97,13 +108,18 @@ pub fn Device.new_arg_table(d: Device, max_buffers: u32, max_textures: u32, max_
     ArgumentTable { raw }
 }
 
+pub fn Device.new_arg_table_with_strides(d: Device, max_buffers: u32, max_textures: u32, max_samplers: u32) -> ArgumentTable needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.arg_table_new_opts(d.raw, max_buffers, max_textures, max_samplers, 1))?
+    ArgumentTable { raw }
+}
+
 pub fn Device.new_buffer(d: Device, len_bytes: u64) -> Buffer needs { MetalSys } fails { MetalError } {
     d.new_buffer_with_mode(len_bytes, .Shared)?
 }
 
 pub fn Device.new_buffer_with_mode(d: Device, len_bytes: u64, storage: StorageMode) -> Buffer needs { MetalSys } fails { MetalError } {
     let raw = check_handle(MetalSys.buffer_new(d.raw, len_bytes, storage.to_raw()))?
-    Buffer { raw }
+    buffer_from_raw(raw)
 }
 
 pub fn Device.new_texture(d: Device, desc: TextureDesc) -> Texture needs { MetalSys } fails { MetalError } {
@@ -123,6 +139,20 @@ pub fn Device.new_sampler(d: Device, desc: SamplerDesc) -> Sampler needs { Metal
 pub fn Device.new_event(d: Device) -> SharedEvent needs { MetalSys } fails { MetalError } {
     let raw = check_handle(MetalSys.event_new(d.raw))?
     SharedEvent { raw }
+}
+
+pub fn Device.new_fence(d: Device) -> Fence needs { MetalSys } fails { MetalError } {
+    let raw = check_handle(MetalSys.fence_new(d.raw))?
+    Fence { raw }
+}
+
+pub fn Fence.view(f: Fence) -> FenceView {
+    FenceView { raw: f.raw }
+}
+
+pub fn Fence.release(move f: Fence) needs { MetalSys } {
+    let Fence { raw } = move f
+    MetalSys.release(raw)
 }
 
 pub fn Device.new_compiler(d: Device) -> Compiler needs { MetalSys } fails { MetalError } {
@@ -151,8 +181,7 @@ pub fn CommandQueue.remove_residency_set(q: CommandQueue, s: ResidencySet) needs
 
 pub fn CommandQueue.commit(q: CommandQueue, move cb: CommandBuffer) needs { MetalSys } {
     let CommandBuffer { raw } = move cb
-    MetalSys.command_queue_commit(q.raw, raw)
-    MetalSys.release(raw)
+    MetalSys.command_queue_commit_release(q.raw, raw)
 }
 
 pub fn CommandQueue.commit_many(q: CommandQueue, move cbs: Vec<CommandBuffer>) -> bool needs { MetalSys } {
@@ -188,6 +217,10 @@ pub fn CommandQueue.signal_event(q: CommandQueue, ev: SharedEvent, value: u64) n
     MetalSys.command_queue_signal_event(q.raw, ev.raw, value)
 }
 
+pub fn CommandQueue.wait_event(q: CommandQueue, ev: SharedEvent, value: u64) needs { MetalSys } {
+    MetalSys.command_queue_wait_event(q.raw, ev.raw, value)
+}
+
 pub fn CommandQueue.wait_drawable(q: CommandQueue, drawable: DrawableHandle) needs { MetalSys } {
     MetalSys.command_queue_wait_drawable(q.raw, drawable.raw)
 }
@@ -216,6 +249,10 @@ pub fn CommandBuffer.begin(cb: CommandBuffer, alloc: CommandAllocator) needs { M
 
 pub fn CommandBuffer.end(cb: CommandBuffer) needs { MetalSys } {
     MetalSys.command_buffer_end(cb.raw)
+}
+
+pub fn CommandBuffer.use_residency_set(cb: CommandBuffer, s: ResidencySet) needs { MetalSys } {
+    MetalSys.command_buffer_use_residency_set(cb.raw, s.raw)
 }
 
 pub fn CommandBuffer.set_label(cb: CommandBuffer, label: str) needs { MetalSys } {
@@ -248,6 +285,7 @@ priv fn raw_pass_desc(desc: RenderPassDesc) -> RawRenderPassDesc {
         resolve_textures: [0; 4]
         depth_texture: desc.depth.raw
         stencil_texture: desc.stencil.raw
+        imageblock_sample_length: desc.imageblock_sample_length
         clear_depth: desc.clear_depth
         clear_r: [0.0; 4]
         clear_g: [0.0; 4]
@@ -330,14 +368,11 @@ pub fn FrameRing.begin(r: FrameRing) needs { MetalSys } fails { MetalError } {
     }
     let slot = r.next % 3
     if slot == 0 {
-        r.alloc0.reset()
-        r.cb0.begin(r.alloc0)
+        MetalSys.frame_begin(r.alloc0.raw, r.cb0.raw)
     } else if slot == 1 {
-        r.alloc1.reset()
-        r.cb1.begin(r.alloc1)
+        MetalSys.frame_begin(r.alloc1.raw, r.cb1.raw)
     } else {
-        r.alloc2.reset()
-        r.cb2.begin(r.alloc2)
+        MetalSys.frame_begin(r.alloc2.raw, r.cb2.raw)
     }
 }
 
@@ -365,21 +400,19 @@ pub fn FrameRing.begin_render_desc(r: FrameRing, desc: RenderPassDesc) -> Render
 priv fn FrameRing.submit(mut r: FrameRing, q: CommandQueue, fb_raw: u64) needs { MetalSys } {
     let slot = r.next % 3
     let raw = if slot == 0 {
-        r.cb0.end()
         r.cb0.raw
     } else if slot == 1 {
-        r.cb1.end()
         r.cb1.raw
     } else {
-        r.cb2.end()
         r.cb2.raw
     }
     if fb_raw == 0 {
-        MetalSys.command_queue_commit(q.raw, raw)
+        MetalSys.frame_commit_and_signal(q.raw, raw, r.event.raw, r.next + 1)
     } else {
+        MetalSys.command_buffer_end(raw)
         MetalSys.command_queue_commit_with_feedback(q.raw, raw, fb_raw)
+        MetalSys.command_queue_signal_event(q.raw, r.event.raw, r.next + 1)
     }
-    MetalSys.command_queue_signal_event(q.raw, r.event.raw, r.next + 1)
     r.next = r.next + 1
 }
 
@@ -454,11 +487,19 @@ pub fn ResidencySet.release(move s: ResidencySet) needs { MetalSys } {
 }
 
 pub fn ArgumentTable.set_buffer(t: ArgumentTable, b: Buffer, index: u32) needs { MetalSys } {
-    MetalSys.arg_table_set_address(t.raw, b.gpu_address(), index)
+    MetalSys.arg_table_set_address(t.raw, b.gpu_addr, index)
 }
 
 pub fn ArgumentTable.set_address(t: ArgumentTable, gpu_address: u64, index: u32) needs { MetalSys } {
     MetalSys.arg_table_set_address(t.raw, gpu_address, index)
+}
+
+pub fn ArgumentTable.set_address_stride(t: ArgumentTable, gpu_address: u64, stride: u64, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_address_stride(t.raw, gpu_address, stride, index)
+}
+
+pub fn ArgumentTable.set_buffer_stride(t: ArgumentTable, b: Buffer, stride: u64, index: u32) needs { MetalSys } {
+    MetalSys.arg_table_set_address_stride(t.raw, b.gpu_addr, stride, index)
 }
 
 pub fn ArgumentTable.set_texture(t: ArgumentTable, tex: Texture, index: u32) needs { MetalSys } {
@@ -474,12 +515,20 @@ pub fn ArgumentTable.release(move t: ArgumentTable) needs { MetalSys } {
     MetalSys.release(raw)
 }
 
-pub fn Buffer.gpu_address(b: Buffer) -> u64 needs { MetalSys } {
-    MetalSys.buffer_gpu_address(b.raw)
+pub fn Buffer.gpu_address(b: Buffer) -> u64 {
+    b.gpu_addr
 }
 
-pub fn Buffer.len(b: Buffer) -> u64 needs { MetalSys } {
-    MetalSys.buffer_length(b.raw)
+pub fn Buffer.len(b: Buffer) -> u64 {
+    b.byte_len
+}
+
+pub fn Buffer.view(b: Buffer) -> BufferView {
+    BufferView { gpu_addr: b.gpu_addr, byte_len: b.byte_len }
+}
+
+pub fn Buffer.contents_addr(b: Buffer) -> u64 needs { MetalSys } {
+    MetalSys.buffer_contents(b.raw)
 }
 
 pub fn Buffer.residency_id(b: Buffer) -> ResourceId {
@@ -498,8 +547,78 @@ pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { MetalSys } fai
     }
 }
 
+pub fn Buffer.write_f32_slice(b: Buffer, start_elem: u64, src: [f32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write_f32(b.raw, start_elem, src, src.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.read_f32_slice(b: Buffer, start_elem: u64, mut dst: [f32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_read_f32(b.raw, start_elem, mut dst, dst.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.write_u32_slice(b: Buffer, start_elem: u64, src: [u32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write_u32(b.raw, start_elem, src, src.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.read_u32_slice(b: Buffer, start_elem: u64, mut dst: [u32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_read_u32(b.raw, start_elem, mut dst, dst.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.write_i32_slice(b: Buffer, start_elem: u64, src: [i32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write_i32(b.raw, start_elem, src, src.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.read_i32_slice(b: Buffer, start_elem: u64, mut dst: [i32]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_read_i32(b.raw, start_elem, mut dst, dst.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.write_u16_slice(b: Buffer, start_elem: u64, src: [u16]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write_u16(b.raw, start_elem, src, src.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.read_u16_slice(b: Buffer, start_elem: u64, mut dst: [u16]) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_read_u16(b.raw, start_elem, mut dst, dst.len()) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.fill_f32_linear(b: Buffer, start_elem: u64, count: u64, base: f32, step: f32) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_fill_f32_linear(b.raw, start_elem, count, base, step) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.write_f32_at(b: Buffer, index: u64, value: f32) needs { MetalSys } fails { MetalError } {
+    if MetalSys.buffer_write_f32_at(b.raw, index, value) == 0 {
+        fail last_error()
+    }
+}
+
+pub fn Buffer.read_f32_at(b: Buffer, index: u64) -> f32 needs { MetalSys } fails { MetalError } {
+    let out: [f32; 1] = [0.0]
+    if MetalSys.buffer_read_f32_at(b.raw, index, mut out[..]) == 0 {
+        fail last_error()
+    }
+    out[0]
+}
+
 pub fn Buffer.release(move b: Buffer) needs { MetalSys } {
-    let Buffer { raw } = move b
+    let Buffer { raw, gpu_addr, byte_len } = move b
+    let _ = gpu_addr
+    let _ = byte_len
     MetalSys.release(raw)
 }
 
@@ -614,6 +733,12 @@ priv fn raw_pipeline_desc(desc: RenderPipelineDesc) -> RawPipelineDesc {
         vertex_formats: [0; 8]
         vertex_offsets: [0; 8]
         vertex_locations: [0; 8]
+        vertex_buffer_indices: [0; 8]
+        vertex_layout_count: desc.vertex_layout_count
+        vertex_layout_slots: [0; 4]
+        vertex_layout_strides: [0; 4]
+        vertex_layout_step_fns: [0; 4]
+        vertex_layout_step_rates: [1; 4]
     }
     for i in 0..desc.color_count {
         if i < 4 {
@@ -625,6 +750,15 @@ priv fn raw_pipeline_desc(desc: RenderPipelineDesc) -> RawPipelineDesc {
             raw.vertex_formats[i] = desc.vertex_formats[i].to_raw()
             raw.vertex_offsets[i] = desc.vertex_offsets[i]
             raw.vertex_locations[i] = desc.vertex_locations[i]
+            raw.vertex_buffer_indices[i] = desc.vertex_buffer_indices[i]
+        }
+    }
+    for i in 0..desc.vertex_layout_count.to_u64() {
+        if i < 4 {
+            raw.vertex_layout_slots[i] = desc.vertex_layout_slots[i]
+            raw.vertex_layout_strides[i] = desc.vertex_layout_strides[i]
+            raw.vertex_layout_step_fns[i] = desc.vertex_layout_step_fns[i].to_raw()
+            raw.vertex_layout_step_rates[i] = desc.vertex_layout_step_rates[i]
         }
     }
     raw
@@ -670,6 +804,14 @@ pub fn Feedback.gpu_time_ms(f: Feedback) -> f64 needs { MetalSys } {
     MetalSys.feedback_gpu_time_ms(f.raw)
 }
 
+pub fn Feedback.gpu_start_time_s(f: Feedback) -> f64 needs { MetalSys } {
+    MetalSys.feedback_gpu_start_time_s(f.raw)
+}
+
+pub fn Feedback.gpu_end_time_s(f: Feedback) -> f64 needs { MetalSys } {
+    MetalSys.feedback_gpu_end_time_s(f.raw)
+}
+
 pub fn Feedback.error_code(f: Feedback) -> i32 needs { MetalSys } {
     MetalSys.feedback_error_code(f.raw)
 }
@@ -693,8 +835,28 @@ pub fn ComputeEncoder.set_arg_table(e: ComputeEncoder, t: ArgumentTable) needs {
     MetalSys.compute_encoder_set_arg_table(e.raw, t.raw)
 }
 
+pub fn ComputeEncoder.set_threadgroup_memory(e: ComputeEncoder, length: u64, index: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_set_threadgroup_memory(e.raw, length, index)
+}
+
 pub fn ComputeEncoder.dispatch_threads(e: ComputeEncoder, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) needs { MetalSys } {
     MetalSys.compute_encoder_dispatch_threads(e.raw, gx, gy, gz, tx, ty, tz)
+}
+
+pub fn ComputeEncoder.dispatch_threadgroups(e: ComputeEncoder, gx: u64, gy: u64, gz: u64, tx: u64, ty: u64, tz: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_dispatch_threadgroups(e.raw, gx, gy, gz, tx, ty, tz)
+}
+
+pub fn ComputeEncoder.dispatch_threadgroups_indirect(e: ComputeEncoder, indirect: Buffer, offset: u64, tx: u64, ty: u64, tz: u64) needs { MetalSys } {
+    if offset < indirect.byte_len {
+        MetalSys.compute_encoder_dispatch_threadgroups_indirect(e.raw, indirect.gpu_addr + offset, tx, ty, tz)
+    }
+}
+
+pub fn ComputeEncoder.dispatch_threads_indirect(e: ComputeEncoder, indirect: Buffer, offset: u64) needs { MetalSys } {
+    if offset < indirect.byte_len {
+        MetalSys.compute_encoder_dispatch_threads_indirect(e.raw, indirect.gpu_addr + offset)
+    }
 }
 
 pub fn ComputeEncoder.set_label(e: ComputeEncoder, label: str) needs { MetalSys } {
@@ -715,8 +877,20 @@ pub fn ComputeEncoder.copy_buffer(e: ComputeEncoder, src: Buffer, src_offset: u6
     MetalSys.compute_encoder_copy_buffer(e.raw, src.raw, src_offset, dst.raw, dst_offset, size)
 }
 
+pub fn ComputeEncoder.fill_buffer(e: ComputeEncoder, buf: Buffer, offset: u64, size: u64, value: u8) needs { MetalSys } {
+    MetalSys.compute_encoder_fill_buffer(e.raw, buf.raw, offset, size, value)
+}
+
+pub fn ComputeEncoder.generate_mipmaps(e: ComputeEncoder, tex: Texture) needs { MetalSys } {
+    MetalSys.compute_encoder_generate_mipmaps(e.raw, tex.raw)
+}
+
 pub fn ComputeEncoder.copy_buffer_to_texture(e: ComputeEncoder, buffer: Buffer, buffer_offset: u64, bytes_per_row: u64, bytes_per_image: u64, width: u64, height: u64, depth: u64, texture: Texture, slice: u64, level: u64, origin_x: u64, origin_y: u64, origin_z: u64) needs { MetalSys } {
     MetalSys.compute_encoder_copy_buffer_to_texture(e.raw, buffer.raw, buffer_offset, bytes_per_row, bytes_per_image, width, height, depth, texture.raw, slice, level, origin_x, origin_y, origin_z)
+}
+
+pub fn ComputeEncoder.copy_texture_to_buffer(e: ComputeEncoder, texture: Texture, slice: u64, level: u64, origin_x: u64, origin_y: u64, origin_z: u64, width: u64, height: u64, depth: u64, dst: Buffer, dst_offset: u64, bytes_per_row: u64, bytes_per_image: u64) needs { MetalSys } {
+    MetalSys.compute_encoder_copy_texture_to_buffer(e.raw, texture.raw, slice, level, origin_x, origin_y, origin_z, width, height, depth, dst.raw, dst_offset, bytes_per_row, bytes_per_image)
 }
 
 pub fn ComputeEncoder.copy_texture(e: ComputeEncoder, src: Texture, dst: Texture) needs { MetalSys } {
@@ -727,10 +901,25 @@ pub fn ComputeEncoder.barrier(e: ComputeEncoder, after_stages: u64, before_stage
     MetalSys.compute_encoder_barrier(e.raw, after_stages, before_stages, visibility)
 }
 
+pub fn ComputeEncoder.barrier_stages(e: ComputeEncoder, scope: BarrierScope, after_stages: u64, before_stages: u64, visibility: u64) needs { MetalSys } {
+    match scope {
+        .AfterEncoder => MetalSys.compute_encoder_barrier(e.raw, after_stages, before_stages, visibility)
+        .AfterQueue => MetalSys.command_encoder_barrier_after_queue(e.raw, after_stages, before_stages, visibility)
+        .BeforeQueue => MetalSys.command_encoder_barrier_before_queue(e.raw, after_stages, before_stages, visibility)
+    }
+}
+
+pub fn ComputeEncoder.update_fence(e: ComputeEncoder, f: Fence, after_stages: u64) needs { MetalSys } {
+    MetalSys.command_encoder_update_fence(e.raw, f.raw, after_stages)
+}
+
+pub fn ComputeEncoder.wait_fence(e: ComputeEncoder, f: Fence, before_stages: u64) needs { MetalSys } {
+    MetalSys.command_encoder_wait_fence(e.raw, f.raw, before_stages)
+}
+
 pub fn ComputeEncoder.end(move e: ComputeEncoder) needs { MetalSys } {
     let ComputeEncoder { raw } = move e
-    MetalSys.compute_encoder_end(raw)
-    MetalSys.release(raw)
+    MetalSys.compute_encoder_end_release(raw)
 }
 
 pub fn RenderEncoder.set_pipeline(e: RenderEncoder, p: RenderPipeline) needs { MetalSys } {
@@ -753,10 +942,47 @@ pub fn RenderEncoder.draw(e: RenderEncoder, prim: PrimitiveType, vertex_start: u
     MetalSys.render_encoder_draw(e.raw, prim.to_raw(), vertex_start, vertex_count, instance_count)
 }
 
+pub fn RenderEncoder.draw_with_base(e: RenderEncoder, prim: PrimitiveType, vertex_start: u64, vertex_count: u64, instance_count: u64, base_instance: u64) needs { MetalSys } {
+    MetalSys.render_encoder_draw_with_base(e.raw, prim.to_raw(), vertex_start, vertex_count, instance_count, base_instance)
+}
+
 pub fn RenderEncoder.draw_indexed(e: RenderEncoder, prim: PrimitiveType, index_buffer: IndexBuffer, index_count: u64, instance_count: u64) needs { MetalSys } {
     let width: u64 = if index_buffer.index_type == .UInt16 { 2 } else { 4 }
     let draw_count: u64 = if index_count > index_buffer.count { index_buffer.count } else { index_count }
-    MetalSys.render_encoder_draw_indexed(e.raw, prim.to_raw(), draw_count, index_buffer.index_type.to_raw(), index_buffer.buffer.gpu_address(), index_buffer.count * width, instance_count)
+    MetalSys.render_encoder_draw_indexed(e.raw, prim.to_raw(), draw_count, index_buffer.index_type.to_raw(), index_buffer.buffer.gpu_addr, index_buffer.count * width, instance_count)
+}
+
+pub fn RenderEncoder.draw_indexed_with_base(e: RenderEncoder, prim: PrimitiveType, index_buffer: IndexBuffer, index_count: u64, instance_count: u64, base_vertex: i64, base_instance: u64) needs { MetalSys } {
+    let width: u64 = if index_buffer.index_type == .UInt16 { 2 } else { 4 }
+    let draw_count: u64 = if index_count > index_buffer.count { index_buffer.count } else { index_count }
+    MetalSys.render_encoder_draw_indexed_with_base(e.raw, prim.to_raw(), draw_count, index_buffer.index_type.to_raw(), index_buffer.buffer.gpu_addr, index_buffer.count * width, instance_count, base_vertex, base_instance)
+}
+
+pub fn RenderEncoder.draw_indirect(e: RenderEncoder, prim: PrimitiveType, indirect: Buffer, offset: u64) needs { MetalSys } {
+    if offset < indirect.byte_len {
+        MetalSys.render_encoder_draw_indirect(e.raw, prim.to_raw(), indirect.gpu_addr + offset)
+    }
+}
+
+pub fn RenderEncoder.draw_indexed_indirect(e: RenderEncoder, prim: PrimitiveType, index_buffer: IndexBuffer, indirect: Buffer, offset: u64) needs { MetalSys } {
+    if offset < indirect.byte_len {
+        let width: u64 = if index_buffer.index_type == .UInt16 { 2 } else { 4 }
+        MetalSys.render_encoder_draw_indexed_indirect(e.raw, prim.to_raw(), index_buffer.index_type.to_raw(), index_buffer.buffer.gpu_addr, index_buffer.count * width, indirect.gpu_addr + offset)
+    }
+}
+
+pub fn RenderEncoder.draw_mesh_indirect(e: RenderEncoder, indirect: Buffer, offset: u64, ox: u64, oy: u64, oz: u64, mx: u64, my: u64, mz: u64) needs { MetalSys } {
+    if offset < indirect.byte_len {
+        MetalSys.render_encoder_draw_mesh_indirect(e.raw, indirect.gpu_addr + offset, ox, oy, oz, mx, my, mz)
+    }
+}
+
+pub fn RenderEncoder.set_object_threadgroup_memory(e: RenderEncoder, length: u64, index: u64) needs { MetalSys } {
+    MetalSys.render_encoder_set_object_threadgroup_memory(e.raw, length, index)
+}
+
+pub fn RenderEncoder.set_tile_threadgroup_memory(e: RenderEncoder, length: u64, offset: u64, index: u64) needs { MetalSys } {
+    MetalSys.render_encoder_set_tile_threadgroup_memory(e.raw, length, offset, index)
 }
 
 pub fn RenderEncoder.set_depth_stencil_state(e: RenderEncoder, state: DepthStencilState) needs { MetalSys } {
@@ -775,6 +1001,38 @@ pub fn RenderEncoder.set_front_facing(e: RenderEncoder, winding: Winding) needs 
     MetalSys.render_encoder_set_front_facing(e.raw, winding.to_raw())
 }
 
+pub fn RenderEncoder.set_fill_mode(e: RenderEncoder, mode: TriangleFillMode) needs { MetalSys } {
+    MetalSys.render_encoder_set_fill_mode(e.raw, mode.to_raw())
+}
+
+pub fn RenderEncoder.set_depth_bias(e: RenderEncoder, depth_bias: f32, slope_scale: f32, clamp: f32) needs { MetalSys } {
+    MetalSys.render_encoder_set_depth_bias(e.raw, depth_bias, slope_scale, clamp)
+}
+
+pub fn RenderEncoder.set_stencil_reference(e: RenderEncoder, value: u32) needs { MetalSys } {
+    MetalSys.render_encoder_set_stencil_reference(e.raw, value)
+}
+
+pub fn RenderEncoder.barrier(e: RenderEncoder, after_stages: u64, before_stages: u64, visibility: u64) needs { MetalSys } {
+    MetalSys.render_encoder_barrier(e.raw, after_stages, before_stages, visibility)
+}
+
+pub fn RenderEncoder.barrier_stages(e: RenderEncoder, scope: BarrierScope, after_stages: u64, before_stages: u64, visibility: u64) needs { MetalSys } {
+    match scope {
+        .AfterEncoder => MetalSys.render_encoder_barrier(e.raw, after_stages, before_stages, visibility)
+        .AfterQueue => MetalSys.command_encoder_barrier_after_queue(e.raw, after_stages, before_stages, visibility)
+        .BeforeQueue => MetalSys.command_encoder_barrier_before_queue(e.raw, after_stages, before_stages, visibility)
+    }
+}
+
+pub fn RenderEncoder.update_fence(e: RenderEncoder, f: Fence, after_stages: u64) needs { MetalSys } {
+    MetalSys.command_encoder_update_fence(e.raw, f.raw, after_stages)
+}
+
+pub fn RenderEncoder.wait_fence(e: RenderEncoder, f: Fence, before_stages: u64) needs { MetalSys } {
+    MetalSys.command_encoder_wait_fence(e.raw, f.raw, before_stages)
+}
+
 pub fn RenderEncoder.set_label(e: RenderEncoder, label: str) needs { MetalSys } {
     let bytes = std.bytes.of_str(label)
     MetalSys.command_encoder_set_label(e.raw, bytes.view_of(), bytes.len())
@@ -791,6 +1049,5 @@ pub fn RenderEncoder.pop_debug_group(e: RenderEncoder) needs { MetalSys } {
 
 pub fn RenderEncoder.end(move e: RenderEncoder) needs { MetalSys } {
     let RenderEncoder { raw } = move e
-    MetalSys.render_encoder_end(raw)
-    MetalSys.release(raw)
+    MetalSys.render_encoder_end_release(raw)
 }

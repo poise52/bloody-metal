@@ -1,0 +1,41 @@
+# Direct Rust objc2-metal 0.3.2 Metal 4 microbenchmark package.
+[package]
+name = "bm_bench_rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSData", "NSError", "NSObject", "NSRange", "NSString", "NSURL"] }
+objc2-metal = { version = "0.3.2", features = [
+    "std",
+    "MTLAllocation",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputePipeline",
+    "MTLDevice",
+    "MTLEvent",
+    "MTLLibrary",
+    "MTLResidencySet",
+    "MTLResource",
+    "MTLTypes",
+    "MTL4ArgumentTable",
+    "MTL4CommandAllocator",
+    "MTL4CommandBuffer",
+    "MTL4CommandEncoder",
+    "MTL4CommandQueue",
+    "MTL4Compiler",
+    "MTL4CompilerTask",
+    "MTL4ComputeCommandEncoder",
+    "MTL4ComputePipeline",
+    "MTL4Counters",
+    "MTL4FunctionDescriptor",
+    "MTL4LibraryFunctionDescriptor",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

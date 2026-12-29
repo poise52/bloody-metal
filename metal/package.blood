@@ -8,7 +8,7 @@ Package {
         macos: Link {
             c_sources: ["native/blood_metal_shim.m", "native/blood_metal_v4_shim.m"]
             include_dirs: ["native"]
-            c_flags: ["-std=c23", "-fobjc-arc"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O3"]
             frameworks: ["Metal", "Foundation", "QuartzCore", "IOSurface", "CoreFoundation"]
         }
     }

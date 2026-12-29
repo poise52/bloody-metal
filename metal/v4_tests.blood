@@ -585,3 +585,481 @@ test "v4 zero-copy IOSurface texture CPU and GPU round-trip" {
         queue.remove_residency_set(rs)
     }
 }
+
+test "v4 indexed transformed BLAS, multi-instance TLAS, compaction, copy, and refit raytracing" {
+    provide { MetalSys, MetalV4Sys } {
+        let dev = Device.default()?
+        defer dev.release()
+        assert dev.supports_raytracing()
+
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+using namespace raytracing;
+kernel void trace_tlas(instance_acceleration_structure tlas [[buffer(0)]],
+                       device int *out_ids [[buffer(1)]],
+                       uint gid [[thread_position_in_grid]]) {
+    float ox[3] = { 0.0f, 4.0f, 8.0f };
+    ray r;
+    r.origin = float3(ox[gid], 0.0f, 2.0f);
+    r.direction = float3(0.0f, 0.0f, -1.0f);
+    r.min_distance = 0.001f;
+    r.max_distance = 100.0f;
+    intersector<triangle_data, instancing> inter;
+    auto res = inter.intersect(r, tlas);
+    out_ids[gid] = (res.type == intersection_type::triangle) ? int(res.user_instance_id) : -1;
+}
+"""
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pso = comp.new_compute_pipeline(lib, "trace_tlas")?
+        defer pso.release()
+
+        let vbuf = dev.new_gpu_buffer<f32>(9)?
+        defer vbuf.release()
+        vbuf.write_f32_direct(0, [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0])?
+        let ib = dev.new_index_buffer(.UInt16, 3)?
+        defer ib.release()
+        ib.write_u16(0, [0, 1, 2])?
+        let xform = dev.new_gpu_buffer<f32>(12)?
+        defer xform.release()
+        xform.write_f32_direct(0, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])?
+
+        let blas_sizes = dev.triangle_blas_sizes_indexed(vbuf.buffer, 12, 1, .Some(ib.buffer_view()), .UInt16, .Some(xform.view()))?
+        assert blas_sizes.acceleration_structure_size > 0
+        let blas = dev.new_acceleration_structure(blas_sizes.acceleration_structure_size)?
+        defer blas.release()
+        let blas_copy = dev.new_acceleration_structure(blas_sizes.acceleration_structure_size)?
+        defer blas_copy.release()
+        let blas_scratch = dev.new_buffer_with_mode(blas_sizes.build_scratch_size, .Private)?
+        defer blas_scratch.release()
+        let compact_sz_buf = dev.new_buffer(8)?
+        defer compact_sz_buf.release()
+
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        rs.add_gpu_buffer(vbuf)
+        rs.add_index_buffer(ib)
+        rs.add_gpu_buffer(xform)
+        rs.add_accel_struct(blas)
+        rs.add_accel_struct(blas_copy)
+        rs.add_buffer(blas_scratch)
+        rs.add_buffer(compact_sz_buf)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        ring.begin()?
+        let e_blas = ring.begin_compute()?
+        try {
+            e_blas.build_triangle_blas_indexed(blas, vbuf.buffer, 12, 1, .Some(ib.buffer_view()), .UInt16, .Some(xform.view()), blas_scratch)?
+        } catch {
+            err => {
+                e_blas.end()
+                fail err
+            }
+        }
+        e_blas.barrier(STAGE_ACCELERATION_STRUCTURE, STAGE_ACCELERATION_STRUCTURE, VISIBILITY_DEVICE)
+        e_blas.write_compacted_size(blas, compact_sz_buf, 0)
+        e_blas.copy_accel_struct(blas, blas_copy)
+        e_blas.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let sz_words: [u32; 2] = [0; 2]
+        compact_sz_buf.read_u32_slice(0, mut sz_words[..])?
+        let compact_sz = sz_words[0].to_u64() | (sz_words[1].to_u64() << 32)
+        assert compact_sz > 0
+
+        let blas_compact = dev.new_acceleration_structure(compact_sz)?
+        defer blas_compact.release()
+        let inst_buf = dev.new_buffer(144)?
+        defer inst_buf.release()
+        let bid = blas_compact.resource_id()
+        assert bid != 0
+        let descs: [AccelInstanceDesc; 2] = [
+            AccelInstanceDesc.translated(bid, 10, 0.0, 0.0, 0.0),
+            AccelInstanceDesc.translated(bid, 20, 4.0, 0.0, 0.0)
+        ]
+        inst_buf.write_instance_descs(0, descs[..])?
+
+        let tlas_sizes = dev.instance_tlas_sizes(inst_buf, 2)?
+        assert tlas_sizes.acceleration_structure_size > 0
+        let tlas = dev.new_acceleration_structure(tlas_sizes.acceleration_structure_size)?
+        defer tlas.release()
+        let tlas_scratch_sz: u64 = if tlas_sizes.build_scratch_size >= tlas_sizes.refit_scratch_size { tlas_sizes.build_scratch_size } else { tlas_sizes.refit_scratch_size }
+        let tlas_scratch = dev.new_buffer_with_mode(if tlas_scratch_sz > 0 { tlas_scratch_sz } else { 256 }, .Private)?
+        defer tlas_scratch.release()
+        let hits = dev.new_gpu_buffer<i32>(3)?
+        defer hits.release()
+
+        rs.add_accel_struct(blas_compact)
+        rs.add_buffer(inst_buf)
+        rs.add_accel_struct(tlas)
+        rs.add_buffer(tlas_scratch)
+        rs.add_gpu_buffer(hits)
+        rs.commit()
+
+        let tbl = dev.new_arg_table(2, 0, 0)?
+        defer tbl.release()
+        tbl.set_accel_struct(tlas, 0)
+        tbl.set_gpu_buffer(hits, 1)
+
+        ring.begin()?
+        let e_tlas = ring.begin_compute()?
+        e_tlas.copy_and_compact_accel_struct(blas, blas_compact)
+        e_tlas.barrier(STAGE_ACCELERATION_STRUCTURE, STAGE_ACCELERATION_STRUCTURE, VISIBILITY_DEVICE)
+        try {
+            e_tlas.build_instance_tlas(tlas, inst_buf, 2, tlas_scratch)?
+        } catch {
+            err => {
+                e_tlas.end()
+                fail err
+            }
+        }
+        e_tlas.barrier(STAGE_ACCELERATION_STRUCTURE, STAGE_DISPATCH, VISIBILITY_DEVICE)
+        e_tlas.set_pipeline(pso)
+        e_tlas.set_arg_table(tbl)
+        e_tlas.dispatch_threads(3, 1, 1, 3, 1, 1)
+        e_tlas.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        assert hits.read_at(0)? == 10
+        assert hits.read_at(1)? == 20
+        assert hits.read_at(2)? == -1
+
+        let moved_descs: [AccelInstanceDesc; 2] = [
+            AccelInstanceDesc.translated(bid, 10, 0.0, 0.0, 0.0),
+            AccelInstanceDesc.translated(bid, 20, 8.0, 0.0, 0.0)
+        ]
+        inst_buf.write_instance_descs(0, moved_descs[..])?
+
+        ring.begin()?
+        let e_refit = ring.begin_compute()?
+        try {
+            e_refit.refit_instance_tlas(tlas, .None, inst_buf, 2, tlas_scratch)?
+        } catch {
+            err => {
+                e_refit.end()
+                fail err
+            }
+        }
+        e_refit.barrier(STAGE_ACCELERATION_STRUCTURE, STAGE_DISPATCH, VISIBILITY_DEVICE)
+        e_refit.set_pipeline(pso)
+        e_refit.set_arg_table(tbl)
+        e_refit.dispatch_threads(3, 1, 1, 3, 1, 1)
+        e_refit.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        assert hits.read_at(0)? == 10
+        assert hits.read_at(1)? == -1
+        assert hits.read_at(2)? == 20
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "v4 tile render pipeline with imageblock_sample_length and dispatch_threads_per_tile" {
+    provide { MetalSys, MetalV4Sys } {
+        let w: u64 = 32
+        let h: u64 = 32
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct TileImg {
+    half4 color [[color(0)]];
+};
+kernel void tile_fill(imageblock<TileImg, imageblock_layout_implicit> img,
+                      constant float4 &tint [[buffer(0)]],
+                      ushort2 tid [[thread_position_in_threadgroup]]) {
+    TileImg px;
+    px.color = half4(tint);
+    img.write(px, tid);
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pso = comp.new_tile_pipeline(lib, "tile_fill", TilePipelineDesc.simple(.Rgba8Unorm))?
+        defer pso.release()
+
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tex = dev.new_texture_2d(.Rgba8Unorm, w, h, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer tex.release()
+        let tint_buf = dev.new_gpu_buffer<f32>(4)?
+        defer tint_buf.release()
+        tint_buf.write_f32_direct(0, [0.25, 0.5, 1.0, 1.0])?
+        let tbl = dev.new_arg_table(1, 0, 0)?
+        defer tbl.release()
+        tbl.set_gpu_buffer(tint_buf, 0)
+
+        rs.add_texture(tex)
+        rs.add_gpu_buffer(tint_buf)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        let pass = RenderPassDesc.empty()
+            .add_color(tex.view(), .Clear, .Store, clear)
+            .with_imageblock_sample_length(16)
+        ring.begin()?
+        let enc = ring.begin_render_desc(pass)?
+        let tw = enc.tile_width()
+        let th = enc.tile_height()
+        assert tw > 0 && th > 0
+        enc.set_pipeline(pso)
+        enc.set_tile_arg_table(tbl)
+        enc.set_tile_threadgroup_memory(16, 0, 0)
+        enc.dispatch_threads_per_tile(tw, th)
+        enc.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+
+        let bpr = w * 4
+        let px = Vec.filled<u8>(bpr * h, 0)
+        tex.read_rgba(mut px.items.slice_mut(0, bpr * h), bpr)?
+        let c = (h / 2) * bpr + (w / 2) * 4
+        assert px[c] >= 63 && px[c] <= 65
+        assert px[c + 1] >= 127 && px[c + 1] <= 128
+        assert px[c + 2] == 255
+        assert px[c + 3] == 255
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "v4 static linking, binary function, and binary-linked compute pipeline" {
+    provide { MetalSys, MetalV4Sys } {
+        let helper_msl = """
+#include <metal_stdlib>
+using namespace metal;
+[[visible]]
+float helper_scale(float x) {
+    return x * 4.0f + 1.0f;
+}
+"""
+        let main_msl = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void call_linked(device float *buf [[buffer(0)]],
+                        visible_function_table<float(float)> funcs [[buffer(1)]],
+                        uint gid [[thread_position_in_grid]]) {
+    buf[gid] = funcs[0](float(gid));
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let helper_lib = comp.new_library_source(dev, helper_msl)?
+        defer helper_lib.release()
+        let main_lib = comp.new_library_source(dev, main_msl)?
+        defer main_lib.release()
+
+        let bf = comp.new_binary_function(helper_lib, "helper_scale", false)?
+        defer bf.release()
+        let _ = bf.function_type()
+
+        let linked_names: [str; 1] = ["helper_scale"]
+        let pso_static = comp.new_linked_compute_pipeline(main_lib, "call_linked", helper_lib, linked_names[..], false)?
+        defer pso_static.release()
+        let vft_static = pso_static.new_visible_function_table(1)?
+        defer vft_static.release()
+        vft_static.set_function_by_name(pso_static, "helper_scale", 0)?
+
+        let bf_views: [BinaryFunctionView; 1] = [bf.view()]
+        let pso_binary = comp.new_binary_linked_compute_pipeline(main_lib, "call_linked", bf_views[..], 1)?
+        defer pso_binary.release()
+        let vft_binary = pso_binary.new_visible_function_table(1)?
+        defer vft_binary.release()
+        vft_binary.set_binary_function(pso_binary, bf, 0)?
+
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(2, 0, 0)?
+        defer tbl.release()
+        let out = dev.new_gpu_buffer<f32>(8)?
+        defer out.release()
+        rs.add_gpu_buffer(out)
+        rs.add_visible_function_table(vft_static)
+        rs.add_visible_function_table(vft_binary)
+        rs.commit()
+        queue.add_residency_set(rs)
+        tbl.set_gpu_buffer(out, 0)
+        tbl.set_visible_function_table(vft_static, 1)
+
+        ring.begin()?
+        let e1 = ring.begin_compute()?
+        e1.set_pipeline(pso_static)
+        e1.set_arg_table(tbl)
+        e1.dispatch_threads(8, 1, 1, 8, 1, 1)
+        e1.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        assert out.read_at(0)? == 1.0
+        assert out.read_at(5)? == 21.0
+
+        out.fill_f32_linear(0, 8, 0.0, 0.0)?
+        tbl.set_visible_function_table(vft_binary, 1)
+        ring.begin()?
+        let e2 = ring.begin_compute()?
+        e2.set_pipeline(pso_binary)
+        e2.set_arg_table(tbl)
+        e2.dispatch_threads(8, 1, 1, 8, 1, 1)
+        e2.end()
+        ring.commit(queue)
+        assert ring.wait_idle(5000)
+        assert out.read_at(0)? == 1.0
+        assert out.read_at(7)? == 29.0
+
+        queue.remove_residency_set(rs)
+    }
+}
+
+test "v4 MTLHeap sub-allocation, fenced counter resolve, indirect mesh draw, and guarded ML dispatch" {
+    provide { MetalSys, MetalV4Sys } {
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+struct VOut { float4 pos [[position]]; };
+using TriMesh = mesh<VOut, void, 3, 1, topology::triangle>;
+[[object]]
+void obj_ind(mesh_grid_properties mgp,
+             threadgroup float *scratch [[threadgroup(0)]],
+             uint tid [[thread_index_in_threadgroup]]) {
+    scratch[tid] = 1.0f;
+    if (tid == 0) { mgp.set_threadgroups_per_grid(uint3(1, 1, 1)); }
+}
+[[mesh]]
+void mesh_ind(TriMesh out_mesh, uint tid [[thread_index_in_threadgroup]]) {
+    if (tid == 0) {
+        out_mesh.set_primitive_count(1);
+        out_mesh.set_index(0, 0);
+        out_mesh.set_index(1, 1);
+        out_mesh.set_index(2, 2);
+    }
+    if (tid < 3) {
+        float2 p[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+        VOut v;
+        v.pos = float4(p[tid], 0.0, 1.0);
+        out_mesh.set_vertex(tid, v);
+    }
+}
+fragment float4 fs_ind() {
+    return float4(0.0, 0.0, 1.0, 1.0);
+}
+"""
+        let dev = Device.default()?
+        defer dev.release()
+        let heap = dev.new_heap(65536, .Shared, .Automatic)?
+        defer heap.release()
+        assert heap.size() >= 65536
+        let hbuf = heap.new_buffer(4096, .Shared)?
+        defer hbuf.release()
+        assert heap.used_size() > 0
+        hbuf.write_u32_slice(0, [1, 1, 1])?
+
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let mdesc = MeshPipelineDesc { format: .Rgba8Unorm, max_object_threads: 1, max_mesh_threads: 3, payload_length: 0 }
+        let mpso = comp.new_mesh_pipeline(lib, "obj_ind", "mesh_ind", "fs_ind", mdesc)?
+        defer mpso.release()
+
+        let tex = dev.new_texture_2d(.Rgba8Unorm, 16, 16, USAGE_RENDER_TARGET | USAGE_SHADER_READ)?
+        defer tex.release()
+        let ts_heap = dev.new_timestamp_heap(2)?
+        defer ts_heap.release()
+        let ts_out = dev.new_buffer(dev.counter_entry_size() * 2)?
+        defer ts_out.release()
+        let fence = dev.new_fence()?
+        defer fence.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let alloc = dev.new_command_allocator()?
+        defer alloc.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        rs.add_heap(heap)
+        rs.add_buffer(hbuf)
+        rs.add_texture(tex)
+        rs.add_buffer(ts_out)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        let vp = Viewport { origin_x: 0.0, origin_y: 0.0, width: 16.0, height: 16.0, z_near: 0.0, z_far: 1.0 }
+        let clear = ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        let cb = dev.new_command_buffer()?
+        cb.begin(alloc)
+        cb.write_timestamp(ts_heap, 0)
+        let enc = try {
+            cb.begin_render(tex.view(), .Clear, .Store, clear)?
+        } catch {
+            err => {
+                cb.release()
+                fail err
+            }
+        }
+        enc.set_pipeline(mpso)
+        enc.set_viewport(vp)
+        enc.set_object_threadgroup_memory(16, 0)
+        enc.draw_mesh_indirect(hbuf, 0, 1, 1, 1, 3, 1, 1)
+        enc.update_fence(fence, STAGE_FRAGMENT)
+        enc.end()
+        cb.write_timestamp(ts_heap, 1)
+        cb.resolve_counter_heap_fenced(ts_heap, 0, 2, ts_out, 0, .Some(fence.view()), .None)
+        cb.end()
+        queue.commit(move cb)
+        queue.signal_event(ev, 1)
+        assert ev.wait(1, 5000)
+
+        let px = Vec.filled<u8>(16 * 16 * 4, 0)
+        tex.read_rgba(mut px.items.slice_mut(0, 16 * 16 * 4), 16 * 4)?
+        let c = 8 * 16 * 4 + 8 * 4
+        assert px[c] == 0 && px[c + 1] == 0 && px[c + 2] == 255 && px[c + 3] == 255
+
+        let ticks = ts_heap.resolve_ticks(0, 2)?
+        assert ticks[0] > 0 && ticks[1] >= ticks[0]
+
+        let ml_alloc = dev.new_command_allocator()?
+        defer ml_alloc.release()
+        let ml_cb = dev.new_command_buffer()?
+        defer ml_cb.release()
+        let ml_tbl = dev.new_arg_table(1, 0, 0)?
+        defer ml_tbl.release()
+        ml_cb.begin(ml_alloc)
+        let ml_enc = ml_cb.begin_ml()?
+        let _ = try {
+            ml_enc.dispatch_network(heap, ml_tbl)?
+            true
+        } catch {
+            MetalError { .. } => false
+        }
+        ml_enc.end()
+        ml_cb.end()
+
+        queue.remove_residency_set(rs)
+    }
+}

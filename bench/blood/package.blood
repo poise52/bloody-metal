@@ -1,0 +1,9 @@
+// Standalone Metal 4 benchmark package linking metal via relative path.
+Package {
+    name: "bm_bench"
+    entry: "bm_bench.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "metal", source: .Path { path: "../../metal" }, allow_ffi: true }
+    ]
+}
