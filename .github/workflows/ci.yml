@@ -48,7 +48,11 @@ jobs:
           blood pkg fetch
           blood check
           blood lint
-          blood test
+          # GitHub-hosted macos-26 VMs lack a physical Metal 4 GPU; run non-GPU tests only.
+          blood test \
+            'metal.GpuBuffer slice IO and bounds errors' \
+            'metal.GpuStub runs pure without Metal or FFI' \
+            'metal.index buffer validates type and bounds'
 
       - name: Build examples
         run: |
