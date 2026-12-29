@@ -1,0 +1,114 @@
+// Effectful Gpu service with live Metal 4 and pure Blood stub layers.
+namespace metal
+
+pub service Gpu {
+    fn supports_metal4() -> bool
+    fn device_name() -> str
+    fn timestamp_frequency() -> u64
+    fn vec_add(a: [f32], b: [f32]) -> Vec<f32> fails { MetalError }
+}
+
+priv const VEC_ADD_MSL: str = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void svc_vec_add(device const float *a [[buffer(0)]],
+                        device const float *b [[buffer(1)]],
+                        device float *out [[buffer(2)]],
+                        uint gid [[thread_position_in_grid]]) {
+    out[gid] = a[gid] + b[gid];
+}
+"""
+
+pub layer GpuLive: Gpu needs { MetalSys, MetalV4Sys } {
+    fn supports_metal4() -> bool {
+        let dev = try { Device.default()? } catch { MetalError { .. } => { return false } }
+        defer dev.release()
+        dev.supports_metal4()
+    }
+
+    fn device_name() -> str {
+        let dev = try { Device.default()? } catch { MetalError { .. } => { return "unavailable" } }
+        defer dev.release()
+        dev.name()
+    }
+
+    fn timestamp_frequency() -> u64 {
+        let dev = try { Device.default()? } catch { MetalError { .. } => { return 0 } }
+        defer dev.release()
+        dev.timestamp_frequency()
+    }
+
+    fn vec_add(a: [f32], b: [f32]) -> Vec<f32> fails { MetalError } {
+        let count = a.len()
+        if count != b.len() {
+            fail MetalError { kind: .ValidationFailed, detail: "vec_add slice lengths differ" }
+        }
+        if count == 0 {
+            return []
+        }
+        let dev = Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tbl = dev.new_arg_table(3, 0, 0)?
+        defer tbl.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, VEC_ADD_MSL)?
+        defer lib.release()
+        let pso = comp.new_compute_pipeline(lib, "svc_vec_add")?
+        defer pso.release()
+
+        let buf_a = dev.new_gpu_buffer<f32>(count)?
+        defer buf_a.release()
+        let buf_b = dev.new_gpu_buffer<f32>(count)?
+        defer buf_b.release()
+        let buf_out = dev.new_gpu_buffer<f32>(count)?
+        defer buf_out.release()
+        buf_a.write_slice(0, a)?
+        buf_b.write_slice(0, b)?
+
+        rs.add_gpu_buffer(buf_a)
+        rs.add_gpu_buffer(buf_b)
+        rs.add_gpu_buffer(buf_out)
+        rs.commit()
+        queue.add_residency_set(rs)
+        defer queue.remove_residency_set(rs)
+        tbl.set_gpu_buffer(buf_a, 0)
+        tbl.set_gpu_buffer(buf_b, 1)
+        tbl.set_gpu_buffer(buf_out, 2)
+
+        ring.begin()?
+        let enc = ring.begin_compute()?
+        enc.set_pipeline(pso)
+        enc.set_arg_table(tbl)
+        enc.dispatch_threads(count, 1, 1, 32, 1, 1)
+        enc.end()
+        ring.commit(queue)
+        if !ring.wait_idle(5000) {
+            fail MetalError { kind: .GpuExecutionFailed, detail: "vec_add timed out" }
+        }
+        buf_out.read_slice(0, count)?
+    }
+}
+
+pub layer GpuStub: Gpu {
+    fn supports_metal4() -> bool { false }
+    fn device_name() -> str { "stub-gpu" }
+    fn timestamp_frequency() -> u64 { 1_000_000_000 }
+
+    fn vec_add(a: [f32], b: [f32]) -> Vec<f32> fails { MetalError } {
+        if a.len() != b.len() {
+            fail MetalError { kind: .ValidationFailed, detail: "vec_add slice lengths differ" }
+        }
+        let out = Vec.with_capacity<f32>(a.len())
+        for i in 0..a.len() {
+            out.push(a[i] + b[i])
+        }
+        out
+    }
+}

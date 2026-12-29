@@ -4,12 +4,12 @@ Package {
     caps: []
     test_caps: [.Fs, .Env, .Process, .Stdio]
     ffi: Ffi {
-        symbols: ["bm_*"]
+        symbols: ["bm_*", "bmv4_*"]
         macos: Link {
-            c_sources: ["native/blood_metal_shim.m"]
+            c_sources: ["native/blood_metal_shim.m", "native/blood_metal_v4_shim.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-fobjc-arc"]
-            frameworks: ["Metal", "Foundation", "QuartzCore"]
+            frameworks: ["Metal", "Foundation", "QuartzCore", "IOSurface", "CoreFoundation"]
         }
     }
     deps: [Dep { name: "abi", source: .Blood }]

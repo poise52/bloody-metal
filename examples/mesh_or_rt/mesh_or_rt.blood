@@ -1,0 +1,179 @@
+// Renders a procedural rosette with a Metal 4 object/mesh shader pipeline, measures GPU ticks, and writes mesh_or_rt.png.
+namespace example_mesh_or_rt
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { metal.MetalError, image.Error, std.sys.IoError } {
+    provide { metal.MetalSys, metal.MetalV4Sys } {
+        let w: u64 = 640
+        let h: u64 = 480
+        let msl = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct Payload {
+    uint count;
+    float aspect;
+    float inner_r;
+    float outer_r;
+};
+
+struct VOut {
+    float4 pos [[position]];
+    float3 color;
+    float radial;
+};
+
+using WedgeMesh = mesh<VOut, void, 4, 2, topology::triangle>;
+
+inline float3 palette(float t) {
+    float3 a = float3(0.45, 0.35, 0.55);
+    float3 b = float3(0.50, 0.45, 0.45);
+    float3 c = float3(1.0, 1.0, 1.0);
+    float3 d = float3(0.00, 0.33, 0.67);
+    return clamp(a + b * cos(6.2831853 * (c * t + d)), 0.0, 1.0);
+}
+
+[[object]]
+void obj_main(object_data Payload &payload [[payload]],
+              mesh_grid_properties mgp,
+              uint tid [[thread_index_in_threadgroup]]) {
+    if (tid == 0) {
+        payload.count = 16;
+        payload.aspect = 640.0 / 480.0;
+        payload.inner_r = 0.20;
+        payload.outer_r = 0.82;
+        mgp.set_threadgroups_per_grid(uint3(payload.count, 1, 1));
+    }
+}
+
+[[mesh]]
+void mesh_main(WedgeMesh out_mesh,
+               const object_data Payload &payload [[payload]],
+               uint gid [[threadgroup_position_in_grid]],
+               uint tid [[thread_index_in_threadgroup]]) {
+    if (tid == 0) {
+        out_mesh.set_primitive_count(2);
+        out_mesh.set_index(0, 0);
+        out_mesh.set_index(1, 1);
+        out_mesh.set_index(2, 2);
+        out_mesh.set_index(3, 1);
+        out_mesh.set_index(4, 3);
+        out_mesh.set_index(5, 2);
+    }
+    if (tid < 4) {
+        float step = 6.2831853 / float(payload.count);
+        float a0 = float(gid) * step;
+        float a1 = a0 + step * 0.90;
+        float a_mid = 0.5 * (a0 + a1);
+        float pulse = 0.88 + 0.12 * cos(float(gid) * 1.5707963);
+        float r_in = payload.inner_r;
+        float r_mid = payload.outer_r * 0.68 * pulse;
+        float r_tip = payload.outer_r * (1.02 - 0.14 * float(gid % 2));
+
+        float2 p;
+        float radial;
+        if (tid == 0) {
+            p = float2(cos(a_mid), sin(a_mid)) * r_in;
+            radial = 0.0;
+        } else if (tid == 1) {
+            p = float2(cos(a0), sin(a0)) * r_mid;
+            radial = 0.65;
+        } else if (tid == 2) {
+            p = float2(cos(a1), sin(a1)) * r_mid;
+            radial = 0.65;
+        } else {
+            p = float2(cos(a_mid), sin(a_mid)) * r_tip;
+            radial = 1.0;
+        }
+
+        float phase = float(gid) / float(payload.count);
+        float3 base = palette(phase);
+        float3 col = (tid == 0) ? mix(base, float3(1.0, 0.96, 0.90), 0.55)
+                   : (tid == 3) ? mix(base, float3(1.0, 0.85, 0.65), 0.30)
+                                : base * 0.85;
+        VOut v;
+        v.pos = float4(p.x / payload.aspect, p.y, 0.0, 1.0);
+        v.color = col;
+        v.radial = radial;
+        out_mesh.set_vertex(tid, v);
+    }
+}
+
+fragment float4 fs_mesh(VOut in [[stage_in]]) {
+    float rim = smoothstep(0.65, 1.0, in.radial);
+    float3 col = in.color * (0.85 + 0.25 * (1.0 - in.radial)) + float3(0.20, 0.14, 0.10) * rim;
+    return float4(col, 1.0);
+}
+"""
+        let dev = metal.Device.default()?
+        defer dev.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let desc = metal.MeshPipelineDesc {
+            format: .Rgba8Unorm
+            max_object_threads: 1
+            max_mesh_threads: 4
+            payload_length: 16
+        }
+        let pso = comp.new_mesh_pipeline(lib, "obj_main", "mesh_main", "fs_mesh", desc)?
+        defer pso.release()
+
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let alloc = dev.new_command_allocator()?
+        defer alloc.release()
+        let ev = dev.new_event()?
+        defer ev.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let tex = dev.new_texture_2d(.Rgba8Unorm, w, h, metal.USAGE_RENDER_TARGET | metal.USAGE_SHADER_READ)?
+        defer tex.release()
+        let heap = dev.new_timestamp_heap(2)?
+        defer heap.release()
+        let freq = dev.timestamp_frequency()
+
+        rs.add_texture(tex)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        let vp = metal.Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+        let clear = metal.ClearColor { r: 0.035, g: 0.04, b: 0.068, a: 1.0 }
+
+        let cb = dev.new_command_buffer()?
+        cb.begin(alloc)
+        cb.write_timestamp(heap, 0)
+        let enc = try {
+            cb.begin_render(tex.view(), .Clear, .Store, clear)?
+        } catch {
+            err => {
+                cb.release()
+                fail err
+            }
+        }
+        enc.set_pipeline(pso)
+        enc.set_viewport(vp)
+        enc.draw_mesh_threadgroups(1, 1, 1, 1, 1, 1, 4, 1, 1)
+        enc.write_timestamp(heap, 1, metal.STAGE_FRAGMENT, true)
+        enc.end()
+        cb.end()
+
+        queue.commit(move cb)
+        queue.signal_event(ev, 1)
+        assert ev.wait(1, 5000)
+
+        let ticks = heap.resolve_ticks(0, 2)?
+        let delta = if ticks[1] >= ticks[0] { ticks[1] - ticks[0] } else { 0 }
+        let gpu_ns = metal.CounterHeap.ticks_to_ns(freq, delta)
+
+        let bpr = w * 4
+        let pixels = Vec.filled<u8>(bpr * h, 0)
+        tex.read_rgba(mut pixels.items.slice_mut(0, bpr * h), bpr)?
+        let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+        let png = image.png_encode(img)?
+        std.sys.Fs.write("mesh_or_rt.png", png)?
+        std.sys.Stdio.write_out("rendered mesh_or_rt.png (${w}x${h}) on ${dev.name()} gpu=${gpu_ns}ns (${delta} ticks @ ${freq}Hz)\n")?
+
+        queue.remove_residency_set(rs)
+    }
+}

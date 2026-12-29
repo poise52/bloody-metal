@@ -9,5 +9,6 @@ Workspace {
         "examples/sdf_cards",
         "examples/textured_cube",
         "examples/shader_playground",
+        "examples/mesh_or_rt",
     ]
 }

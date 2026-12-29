@@ -1,0 +1,35 @@
+// Tests for Gpu effect service using pure GpuStub and real Apple M4 GpuLive.
+namespace metal
+
+priv fn check_vec_add_service() needs { Gpu } fails { MetalError } {
+    let a: [f32; 4] = [1.0, 2.0, 3.0, 4.0]
+    let b: [f32; 4] = [10.0, 20.0, 30.0, 40.0]
+    let out = Gpu.vec_add(a[..], b[..])?
+    assert out.len() == 4
+    assert out[0] == 11.0 && out[1] == 22.0 && out[2] == 33.0 && out[3] == 44.0
+    let mismatch = try {
+        let _ = Gpu.vec_add(a[..], b[..2])?
+        false
+    } catch {
+        err => err.kind == .ValidationFailed
+    }
+    assert mismatch
+}
+
+test "GpuStub runs pure without Metal or FFI" {
+    provide { GpuStub } {
+        assert !Gpu.supports_metal4()
+        assert Gpu.device_name() == "stub-gpu"
+        assert Gpu.timestamp_frequency() == 1_000_000_000
+        check_vec_add_service()?
+    }
+}
+
+test "GpuLive executes on Apple Silicon Metal 4" {
+    provide { MetalSys, MetalV4Sys, GpuLive } {
+        assert Gpu.supports_metal4()
+        assert Gpu.device_name().len() > 0
+        assert Gpu.timestamp_frequency() > 0
+        check_vec_add_service()?
+    }
+}

@@ -1,0 +1,494 @@
+// Safe linear Blood wrappers for Stage 3 Metal 4 features.
+namespace metal
+
+@derive(Copy, Eq, Show)
+pub enum CompilerTaskStatus {
+    None
+    Scheduled
+    Compiling
+    Finished
+}
+
+priv fn task_status_from_raw(code: u32) -> CompilerTaskStatus {
+    match code {
+        1 => .Scheduled
+        2 => .Compiling
+        3 => .Finished
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TensorDataType {
+    Float32
+    Float16
+    Int8
+    UInt8
+    Int16
+    UInt16
+    Int32
+    UInt32
+}
+
+priv fn TensorDataType.to_raw(dt: TensorDataType) -> u32 {
+    match dt {
+        .Float32 => 3
+        .Float16 => 16
+        .Int8 => 45
+        .UInt8 => 49
+        .Int16 => 37
+        .UInt16 => 41
+        .Int32 => 29
+        .UInt32 => 33
+    }
+}
+
+pub const SERIALIZER_CAPTURE_DESCRIPTORS: u64 = 1
+pub const SERIALIZER_CAPTURE_BINARIES: u64 = 2
+
+pub const TENSOR_USAGE_COMPUTE: u64 = 1
+pub const TENSOR_USAGE_RENDER: u64 = 2
+pub const TENSOR_USAGE_ML: u64 = 4
+
+@derive(Copy, Eq)
+pub struct MeshPipelineDesc {
+    pub format: PixelFormat
+    pub max_object_threads: u64
+    pub max_mesh_threads: u64
+    pub payload_length: u64
+}
+
+pub fn MeshPipelineDesc.simple(format: PixelFormat) -> MeshPipelineDesc {
+    MeshPipelineDesc { format, max_object_threads: 0, max_mesh_threads: 0, payload_length: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct AccelStructSizes {
+    pub acceleration_structure_size: u64
+    pub build_scratch_size: u64
+    pub refit_scratch_size: u64
+}
+
+pub linear struct CompilerTask { priv raw: u64 }
+pub linear struct PipelineSerializer { priv raw: u64 }
+pub linear struct Archive { priv raw: u64 }
+pub linear struct FunctionConstants { priv raw: u64 }
+pub linear struct AccelerationStructure { priv raw: u64 }
+pub linear struct Tensor { priv raw: u64 }
+pub linear struct MlPipeline { priv raw: u64 }
+pub linear struct MlEncoder { priv raw: u64 }
+pub linear struct CounterHeap { priv raw: u64 }
+pub linear struct IoSurface { priv raw: u64 }
+
+priv fn v4_last_error() -> MetalError needs { MetalV4Sys } {
+    let code = MetalV4Sys.last_error_code()
+    let buf = Vec.filled<u8>(512, 0)
+    let n = MetalV4Sys.last_error_copy(mut buf.items.slice_mut(0, 512), 512)
+    let detail = std.text.from_utf8_slice(buf.items.slice(0, n)) catch { std.Malformed { .. } => "metal v4 error" }
+    MetalError { kind: MetalErrorKind.from_code(code), detail }
+}
+
+priv fn v4_check_handle(raw: u64) -> u64 needs { MetalV4Sys } fails { MetalError } {
+    if raw == 0 {
+        fail v4_last_error()
+    }
+    raw
+}
+
+pub fn Compiler.compile_library_async(c: Compiler, src: str) -> CompilerTask needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(src)
+    let raw = v4_check_handle(MetalV4Sys.compile_library_async(c.raw, bytes.view_of(), bytes.len()))?
+    CompilerTask { raw }
+}
+
+pub fn Compiler.compile_compute_async(c: Compiler, lib: Library, fn_name: str) -> CompilerTask needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(fn_name)
+    let raw = v4_check_handle(MetalV4Sys.compile_compute_async(c.raw, lib.raw, bytes.view_of(), bytes.len()))?
+    CompilerTask { raw }
+}
+
+pub fn Compiler.compile_render_async(c: Compiler, lib: Library, vs_name: str, fs_name: str, format: PixelFormat) -> CompilerTask needs { MetalV4Sys } fails { MetalError } {
+    let vs = std.bytes.of_str(vs_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = v4_check_handle(MetalV4Sys.compile_render_async(c.raw, lib.raw, vs.view_of(), vs.len(), fs.view_of(), fs.len(), format.to_raw()))?
+    CompilerTask { raw }
+}
+
+pub fn CompilerTask.status(t: CompilerTask) -> CompilerTaskStatus needs { MetalV4Sys } {
+    task_status_from_raw(MetalV4Sys.task_status(t.raw))
+}
+
+pub fn CompilerTask.wait(t: CompilerTask) needs { MetalV4Sys } {
+    MetalV4Sys.task_wait(t.raw)
+}
+
+pub fn CompilerTask.take_library(move t: CompilerTask) -> Library needs { MetalSys, MetalV4Sys } fails { MetalError } {
+    let CompilerTask { raw } = move t
+    let res = MetalV4Sys.task_take_result(raw, 1)
+    MetalSys.release(raw)
+    if res == 0 {
+        fail v4_last_error()
+    }
+    Library { raw: res }
+}
+
+pub fn CompilerTask.take_compute_pipeline(move t: CompilerTask) -> ComputePipeline needs { MetalSys, MetalV4Sys } fails { MetalError } {
+    let CompilerTask { raw } = move t
+    let res = MetalV4Sys.task_take_result(raw, 2)
+    MetalSys.release(raw)
+    if res == 0 {
+        fail v4_last_error()
+    }
+    ComputePipeline { raw: res }
+}
+
+pub fn CompilerTask.take_render_pipeline(move t: CompilerTask) -> RenderPipeline needs { MetalSys, MetalV4Sys } fails { MetalError } {
+    let CompilerTask { raw } = move t
+    let res = MetalV4Sys.task_take_result(raw, 3)
+    MetalSys.release(raw)
+    if res == 0 {
+        fail v4_last_error()
+    }
+    RenderPipeline { raw: res }
+}
+
+pub fn CompilerTask.release(move t: CompilerTask) needs { MetalSys } {
+    let CompilerTask { raw } = move t
+    MetalSys.release(raw)
+}
+
+pub fn Device.new_pipeline_serializer(d: Device, config: u64) -> PipelineSerializer needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.serializer_new(d.raw, config))?
+    PipelineSerializer { raw }
+}
+
+pub fn Device.new_compiler_with_serializer(d: Device, s: PipelineSerializer) -> Compiler needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.compiler_new_with_serializer(d.raw, s.raw))?
+    Compiler { raw }
+}
+
+pub fn PipelineSerializer.save_archive(s: PipelineSerializer, path: str) needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(path)
+    if MetalV4Sys.serializer_save_archive(s.raw, bytes.view_of(), bytes.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn PipelineSerializer.save_script(s: PipelineSerializer) -> Vec<u8> needs { MetalV4Sys } fails { MetalError } {
+    let n = MetalV4Sys.serializer_script_len(s.raw)
+    if n == 0 {
+        fail v4_last_error()
+    }
+    let buf = Vec.filled<u8>(n, 0)
+    let copied = MetalV4Sys.serializer_script_copy(s.raw, mut buf.items.slice_mut(0, n), n)
+    buf.truncate(copied)
+    buf
+}
+
+pub fn PipelineSerializer.release(move s: PipelineSerializer) needs { MetalSys } {
+    let PipelineSerializer { raw } = move s
+    MetalSys.release(raw)
+}
+
+pub fn Device.open_archive(d: Device, path: str) -> Archive needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(path)
+    let raw = v4_check_handle(MetalV4Sys.archive_open(d.raw, bytes.view_of(), bytes.len()))?
+    Archive { raw }
+}
+
+pub fn Archive.new_compute_pipeline(a: Archive, lib: Library, fn_name: str) -> ComputePipeline needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(fn_name)
+    let raw = v4_check_handle(MetalV4Sys.archive_new_compute_pipeline(a.raw, lib.raw, bytes.view_of(), bytes.len()))?
+    ComputePipeline { raw }
+}
+
+pub fn Archive.new_render_pipeline(a: Archive, lib: Library, vs_name: str, fs_name: str, format: PixelFormat) -> RenderPipeline needs { MetalV4Sys } fails { MetalError } {
+    let vs = std.bytes.of_str(vs_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = v4_check_handle(MetalV4Sys.archive_new_render_pipeline(a.raw, lib.raw, vs.view_of(), vs.len(), fs.view_of(), fs.len(), format.to_raw()))?
+    RenderPipeline { raw }
+}
+
+pub fn Archive.release(move a: Archive) needs { MetalSys } {
+    let Archive { raw } = move a
+    MetalSys.release(raw)
+}
+
+pub fn Device.new_function_constants(d: Device) -> FunctionConstants needs { MetalV4Sys } fails { MetalError } {
+    let _ = d.raw
+    let raw = v4_check_handle(MetalV4Sys.constants_new())?
+    FunctionConstants { raw }
+}
+
+pub fn FunctionConstants.set_bool(c: FunctionConstants, index: u64, value: bool) needs { MetalV4Sys } {
+    let v: u32 = if value { 1 } else { 0 }
+    MetalV4Sys.constants_set_bool(c.raw, index, v)
+}
+
+pub fn FunctionConstants.set_u32(c: FunctionConstants, index: u64, value: u32) needs { MetalV4Sys } {
+    MetalV4Sys.constants_set_u32(c.raw, index, value)
+}
+
+pub fn FunctionConstants.set_i32(c: FunctionConstants, index: u64, value: i32) needs { MetalV4Sys } {
+    MetalV4Sys.constants_set_i32(c.raw, index, value)
+}
+
+pub fn FunctionConstants.set_f32(c: FunctionConstants, index: u64, value: f32) needs { MetalV4Sys } {
+    MetalV4Sys.constants_set_f32(c.raw, index, value)
+}
+
+pub fn FunctionConstants.reset(c: FunctionConstants) needs { MetalV4Sys } {
+    MetalV4Sys.constants_reset(c.raw)
+}
+
+pub fn FunctionConstants.release(move c: FunctionConstants) needs { MetalSys } {
+    let FunctionConstants { raw } = move c
+    MetalSys.release(raw)
+}
+
+pub fn Compiler.new_specialized_compute_pipeline(c: Compiler, lib: Library, fn_name: str, constants: FunctionConstants) -> ComputePipeline needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(fn_name)
+    let raw = v4_check_handle(MetalV4Sys.compute_pipeline_new_specialized(c.raw, lib.raw, bytes.view_of(), bytes.len(), constants.raw))?
+    ComputePipeline { raw }
+}
+
+pub fn Compiler.new_specialized_render_pipeline(c: Compiler, lib: Library, vs_name: str, vs_constants: FunctionConstants, fs_name: str, fs_constants: FunctionConstants, format: PixelFormat) -> RenderPipeline needs { MetalV4Sys } fails { MetalError } {
+    let vs = std.bytes.of_str(vs_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = v4_check_handle(MetalV4Sys.render_pipeline_new_specialized(c.raw, lib.raw, vs.view_of(), vs.len(), vs_constants.raw, fs.view_of(), fs.len(), fs_constants.raw, format.to_raw()))?
+    RenderPipeline { raw }
+}
+
+pub fn Compiler.new_mesh_pipeline(c: Compiler, lib: Library, obj_name: str, mesh_name: str, fs_name: str, desc: MeshPipelineDesc) -> RenderPipeline needs { MetalV4Sys } fails { MetalError } {
+    let obj = std.bytes.of_str(obj_name)
+    let mesh = std.bytes.of_str(mesh_name)
+    let fs = std.bytes.of_str(fs_name)
+    let raw = v4_check_handle(MetalV4Sys.mesh_pipeline_new(c.raw, lib.raw, obj.view_of(), obj.len(), mesh.view_of(), mesh.len(), fs.view_of(), fs.len(), desc.format.to_raw(), desc.max_object_threads, desc.max_mesh_threads, desc.payload_length))?
+    RenderPipeline { raw }
+}
+
+pub fn RenderEncoder.set_object_arg_table(e: RenderEncoder, t: ArgumentTable) needs { MetalV4Sys } {
+    MetalV4Sys.render_encoder_set_object_arg_table(e.raw, t.raw)
+}
+
+pub fn RenderEncoder.set_mesh_arg_table(e: RenderEncoder, t: ArgumentTable) needs { MetalV4Sys } {
+    MetalV4Sys.render_encoder_set_mesh_arg_table(e.raw, t.raw)
+}
+
+pub fn RenderEncoder.draw_mesh_threadgroups(e: RenderEncoder, gx: u64, gy: u64, gz: u64, ox: u64, oy: u64, oz: u64, mx: u64, my: u64, mz: u64) needs { MetalV4Sys } {
+    MetalV4Sys.render_encoder_draw_mesh_threadgroups(e.raw, gx, gy, gz, ox, oy, oz, mx, my, mz)
+}
+
+pub fn Device.supports_raytracing(d: Device) -> bool needs { MetalV4Sys } {
+    MetalV4Sys.device_supports_raytracing(d.raw) != 0
+}
+
+pub fn Device.triangle_blas_sizes(d: Device, vertex_buf: Buffer, vertex_stride: u64, triangle_count: u64) -> AccelStructSizes needs { MetalSys, MetalV4Sys } fails { MetalError } {
+    let out = Vec.filled<u64>(3, 0)
+    if MetalV4Sys.triangle_blas_sizes(d.raw, vertex_buf.gpu_address(), vertex_buf.len(), vertex_stride, triangle_count, 0, 0, 0, mut out.items.slice_mut(0, 3)) == 0 {
+        fail v4_last_error()
+    }
+    AccelStructSizes { acceleration_structure_size: out[0], build_scratch_size: out[1], refit_scratch_size: out[2] }
+}
+
+pub fn Device.new_acceleration_structure(d: Device, size: u64) -> AccelerationStructure needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.accel_struct_new(d.raw, size))?
+    AccelerationStructure { raw }
+}
+
+pub fn AccelerationStructure.size(a: AccelerationStructure) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.accel_struct_size(a.raw)
+}
+
+pub fn AccelerationStructure.residency_id(a: AccelerationStructure) -> ResourceId {
+    ResourceId { raw: a.raw }
+}
+
+pub fn AccelerationStructure.release(move a: AccelerationStructure) needs { MetalSys } {
+    let AccelerationStructure { raw } = move a
+    MetalSys.release(raw)
+}
+
+pub fn ArgumentTable.set_accel_struct(t: ArgumentTable, a: AccelerationStructure, index: u32) needs { MetalV4Sys } {
+    let rid = MetalV4Sys.accel_struct_resource_id(a.raw)
+    MetalV4Sys.arg_table_set_accel_struct(t.raw, rid, index)
+}
+
+pub fn ResidencySet.add_accel_struct(s: ResidencySet, a: AccelerationStructure) needs { MetalSys } {
+    MetalSys.residency_set_add(s.raw, a.raw)
+}
+
+pub fn ComputeEncoder.build_triangle_blas(e: ComputeEncoder, a: AccelerationStructure, vertex_buf: Buffer, vertex_stride: u64, triangle_count: u64, scratch: Buffer) needs { MetalSys, MetalV4Sys } fails { MetalError } {
+    if MetalV4Sys.compute_encoder_build_triangle_blas(e.raw, a.raw, vertex_buf.gpu_address(), vertex_buf.len(), vertex_stride, triangle_count, 0, 0, 0, scratch.gpu_address(), scratch.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn Device.new_tensor(d: Device, dims: [u64], data_type: TensorDataType, usage: u64, storage: StorageMode) -> Tensor needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.tensor_new(d.raw, dims, dims.len(), data_type.to_raw(), usage, storage.to_raw()))?
+    Tensor { raw }
+}
+
+pub fn Tensor.rank(t: Tensor) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.tensor_rank(t.raw)
+}
+
+pub fn Tensor.extent(t: Tensor, dim: u64) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.tensor_extent(t.raw, dim)
+}
+
+pub fn Tensor.write(t: Tensor, src: [u8]) needs { MetalV4Sys } fails { MetalError } {
+    if MetalV4Sys.tensor_write(t.raw, src, src.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn Tensor.read(t: Tensor, mut dst: [u8]) needs { MetalV4Sys } fails { MetalError } {
+    if MetalV4Sys.tensor_read(t.raw, mut dst, dst.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn Tensor.release(move t: Tensor) needs { MetalSys } {
+    let Tensor { raw } = move t
+    MetalSys.release(raw)
+}
+
+pub fn ArgumentTable.set_tensor(t: ArgumentTable, tensor: Tensor, index: u32) needs { MetalV4Sys } {
+    let rid = MetalV4Sys.tensor_resource_id(tensor.raw)
+    MetalV4Sys.arg_table_set_accel_struct(t.raw, rid, index)
+}
+
+pub fn Compiler.new_ml_pipeline(c: Compiler, lib: Library, fn_name: str, input_dims: [u64], buffer_index: u64) -> MlPipeline needs { MetalV4Sys } fails { MetalError } {
+    let bytes = std.bytes.of_str(fn_name)
+    let raw = v4_check_handle(MetalV4Sys.ml_pipeline_new(c.raw, lib.raw, bytes.view_of(), bytes.len(), input_dims, input_dims.len(), buffer_index))?
+    MlPipeline { raw }
+}
+
+pub fn MlPipeline.intermediates_size(p: MlPipeline) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.ml_pipeline_intermediates_size(p.raw)
+}
+
+pub fn MlPipeline.release(move p: MlPipeline) needs { MetalSys } {
+    let MlPipeline { raw } = move p
+    MetalSys.release(raw)
+}
+
+pub fn CommandBuffer.begin_ml(cb: CommandBuffer) -> MlEncoder needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.ml_encoder_begin(cb.raw))?
+    MlEncoder { raw }
+}
+
+pub fn MlEncoder.set_pipeline(e: MlEncoder, p: MlPipeline) needs { MetalV4Sys } {
+    MetalV4Sys.ml_encoder_set_pipeline(e.raw, p.raw)
+}
+
+pub fn MlEncoder.set_arg_table(e: MlEncoder, t: ArgumentTable) needs { MetalV4Sys } {
+    MetalV4Sys.ml_encoder_set_arg_table(e.raw, t.raw)
+}
+
+pub fn MlEncoder.end(move e: MlEncoder) needs { MetalSys, MetalV4Sys } {
+    let MlEncoder { raw } = move e
+    MetalV4Sys.ml_encoder_end(raw)
+    MetalSys.release(raw)
+}
+
+pub fn Device.new_timestamp_heap(d: Device, count: u64) -> CounterHeap needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.timestamp_heap_new(d.raw, count))?
+    CounterHeap { raw }
+}
+
+pub fn Device.timestamp_frequency(d: Device) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.timestamp_frequency(d.raw)
+}
+
+pub fn Device.counter_entry_size(d: Device) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.counter_entry_size(d.raw)
+}
+
+pub fn CounterHeap.count(h: CounterHeap) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.timestamp_heap_count(h.raw)
+}
+
+pub fn CounterHeap.invalidate(h: CounterHeap, start: u64, count: u64) needs { MetalV4Sys } {
+    MetalV4Sys.counter_heap_invalidate(h.raw, start, count)
+}
+
+pub fn CounterHeap.resolve_ticks(h: CounterHeap, start: u64, count: u64) -> Vec<u64> needs { MetalV4Sys } fails { MetalError } {
+    let out = Vec.filled<u64>(count, 0)
+    if MetalV4Sys.timestamp_heap_resolve(h.raw, start, count, mut out.items.slice_mut(0, count)) == 0 {
+        fail v4_last_error()
+    }
+    out
+}
+
+pub fn CounterHeap.ticks_to_ns(freq: u64, ticks: u64) -> u64 {
+    if freq == 0 {
+        return 0
+    }
+    let whole = (ticks / freq) * 1_000_000_000
+    let rem = ((ticks % freq) * 1_000_000_000) / freq
+    whole + rem
+}
+
+pub fn CounterHeap.release(move h: CounterHeap) needs { MetalSys } {
+    let CounterHeap { raw } = move h
+    MetalSys.release(raw)
+}
+
+pub fn CommandBuffer.write_timestamp(cb: CommandBuffer, h: CounterHeap, index: u64) needs { MetalV4Sys } {
+    MetalV4Sys.cmd_buf_write_timestamp(cb.raw, h.raw, index)
+}
+
+pub fn CommandBuffer.resolve_counter_heap(cb: CommandBuffer, h: CounterHeap, start: u64, count: u64, dst: Buffer, offset: u64) needs { MetalV4Sys } {
+    MetalV4Sys.cmd_buf_resolve_counter_heap(cb.raw, h.raw, start, count, dst.raw, offset)
+}
+
+pub fn ComputeEncoder.write_timestamp(e: ComputeEncoder, h: CounterHeap, index: u64, precise: bool) needs { MetalV4Sys } {
+    let p: u32 = if precise { 1 } else { 0 }
+    MetalV4Sys.compute_encoder_write_timestamp(e.raw, h.raw, index, p)
+}
+
+pub fn RenderEncoder.write_timestamp(e: RenderEncoder, h: CounterHeap, index: u64, stage: u64, precise: bool) needs { MetalV4Sys } {
+    let p: u32 = if precise { 1 } else { 0 }
+    MetalV4Sys.render_encoder_write_timestamp(e.raw, h.raw, index, stage, p)
+}
+
+pub fn IoSurface.create(format: PixelFormat, width: u64, height: u64) -> IoSurface needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.iosurface_new(format.to_raw(), width, height))?
+    IoSurface { raw }
+}
+
+pub fn IoSurface.width(s: IoSurface) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.iosurface_width(s.raw)
+}
+
+pub fn IoSurface.height(s: IoSurface) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.iosurface_height(s.raw)
+}
+
+pub fn IoSurface.bytes_per_row(s: IoSurface) -> u64 needs { MetalV4Sys } {
+    MetalV4Sys.iosurface_bytes_per_row(s.raw)
+}
+
+pub fn IoSurface.write(s: IoSurface, src: [u8]) needs { MetalV4Sys } fails { MetalError } {
+    if MetalV4Sys.iosurface_write(s.raw, src, src.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn IoSurface.read(s: IoSurface, mut dst: [u8]) needs { MetalV4Sys } fails { MetalError } {
+    if MetalV4Sys.iosurface_read(s.raw, mut dst, dst.len()) == 0 {
+        fail v4_last_error()
+    }
+}
+
+pub fn IoSurface.release(move s: IoSurface) needs { MetalSys } {
+    let IoSurface { raw } = move s
+    MetalSys.release(raw)
+}
+
+pub fn Texture.from_iosurface(d: Device, s: IoSurface, format: PixelFormat, usage: u32) -> Texture needs { MetalV4Sys } fails { MetalError } {
+    let raw = v4_check_handle(MetalV4Sys.texture_from_iosurface(d.raw, s.raw, format.to_raw(), usage))?
+    Texture { raw }
+}
