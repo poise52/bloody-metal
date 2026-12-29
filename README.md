@@ -3,6 +3,7 @@
 **Native Metal 4 (`MTL4*`) bindings for Blood (`0.0.25`) on Apple Silicon (macOS 26+) — `220K–482K` native binaries, linear GPU handles, zero-alloc frame loop, adaptive 60–120 Hz / ProMotion.**
 
 [![blood.so](https://blood.so/badges/poise52--bloody-metal.svg)](https://blood.so/project/poise52--bloody-metal/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) · [English](README.md) | [Русский](lang/README.ru.md)
+[![BloodPkg](https://bloodpkg.org/badge/poise52/bloody-metal.svg)](https://bloodpkg.org/pkg/poise52/bloody-metal/)
 
 | `shader_playground` · Example run: `100 FPS · CPU 0.09 ms · GPU 0.89 ms` | `sdf_cards` · Example run: `99 FPS` |
 | :---: | :---: |
