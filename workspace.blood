@@ -8,5 +8,6 @@ Workspace {
         "examples/triangle",
         "examples/sdf_cards",
         "examples/textured_cube",
+        "examples/shader_playground",
     ]
 }

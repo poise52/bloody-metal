@@ -1,0 +1,318 @@
+// Interactive Metal 4 shader playground with input, HiDPI resize, and live GPU/CPU frame timing.
+namespace example_shader_playground
+
+const KEY_SPACE: u32 = 49
+const KEY_R: u32 = 15
+const KEY_C: u32 = 8
+const KEY_F: u32 = 3
+const KEY_ESC: u32 = 53
+
+@repr(C)
+@derive(abi.Metal, Copy)
+priv struct PlaygroundUniforms {
+    width: f32
+    height: f32
+    time: f32
+    zoom: f32
+    pan_x: f32
+    pan_y: f32
+    mouse_x: f32
+    mouse_y: f32
+    mode: f32
+    scale: f32
+    pad0: f32
+    pad1: f32
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+priv fn fmt_ms(ms: f64) -> str {
+    let clamped = if ms < 0.0 { 0.0 } else { ms }
+    let hundredths = (clamped * 100.0 + 0.5).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac < 10 { "$whole.0$frac" } else { "$whole.$frac" }
+}
+
+priv fn write_uniforms(buf: metal.GpuBuffer<f32>, w: u64, h: u64, time: f64, zoom: f64, pan_x: f64, pan_y: f64, mx: f64, my: f64, mode: u64, scale: f64) needs { metal.MetalSys } fails { metal.MetalError } {
+    let vals: [f32; 12] = [
+        w.to_f32(),
+        h.to_f32(),
+        time.to_f32(),
+        zoom.to_f32(),
+        pan_x.to_f32(),
+        pan_y.to_f32(),
+        mx.to_f32(),
+        my.to_f32(),
+        mode.to_f32(),
+        scale.to_f32(),
+        0.0,
+        0.0,
+    ]
+    buf.write_slice(0, vals)?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { metal.MetalError, std.sys.IoError } {
+    provide { metal.MetalSys, metal_window.WindowSys } {
+        let header = abi.metal_header([abi.Metal.metal_decl(Option<PlaygroundUniforms>.None)])
+        let body = """
+struct VOut { float4 pos [[position]]; float2 uv; };
+
+vertex VOut vs_main(uint vid [[vertex_id]]) {
+    float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    VOut o;
+    o.pos = float4(pos[vid], 0.0, 1.0);
+    o.uv = pos[vid] * float2(0.5, -0.5) + 0.5;
+    return o;
+}
+
+inline float3 palette(float t, int mode) {
+    float3 a = float3(0.18, 0.14, 0.19);
+    float3 b = float3(0.75, 0.28, 0.22);
+    float3 c = float3(1.0, 1.0, 1.0);
+    float3 d = float3(0.02, 0.15, 0.28);
+    if (mode == 1) {
+        a = float3(0.08, 0.15, 0.26);
+        b = float3(0.24, 0.56, 0.72);
+        d = float3(0.45, 0.12, 0.05);
+    } else if (mode == 2) {
+        a = float3(0.08, 0.20, 0.14);
+        b = float3(0.28, 0.68, 0.42);
+        d = float3(0.18, 0.06, 0.35);
+    }
+    return clamp(a + b * cos(6.28318 * (c * t + d)), 0.0, 1.0);
+}
+
+fragment float4 fs_main(VOut in [[stage_in]], constant PlaygroundUniforms &u [[buffer(0)]]) {
+    float2 res = float2(max(u.width, 1.0), max(u.height, 1.0));
+    float aspect = res.x / res.y;
+    float2 p = ((in.uv - 0.5) * float2(aspect, 1.0) * 2.0) / max(u.zoom, 0.05) - float2(u.pan_x, u.pan_y);
+    float2 m = ((float2(u.mouse_x, u.mouse_y) - 0.5) * float2(aspect, 1.0) * 2.0) / max(u.zoom, 0.05) - float2(u.pan_x, u.pan_y);
+
+    float t = u.time * 0.55;
+    float2 q = p;
+    for (int i = 0; i < 4; i++) {
+        float fi = float(i + 1);
+        q += float2(sin(q.y * fi * 1.3 + t), cos(q.x * fi * 1.3 - t * 0.9)) * (0.28 / fi);
+    }
+    float field = sin(length(q) * 4.5 - t * 2.4) * 0.5 + 0.5;
+    float ring = abs(sin(length(p) * 3.0 - t * 1.4));
+    float glow = exp(-length(p - m) * 2.8);
+
+    int mode = int(u.mode + 0.5);
+    float3 col = palette(field * 0.6 + length(q) * 0.12 + t * 0.08, mode);
+    col *= 0.42 + 0.58 * smoothstep(0.05, 0.95, field);
+    col += palette(ring * 0.5 + 0.25, mode) * (0.18 * exp(-ring * 3.5));
+
+    float2 gp = abs(fract(p * 2.0 + 0.5) - 0.5);
+    float px = max(u.scale, 1.0) / max(res.y * u.zoom, 1.0) * 4.0;
+    float grid = 1.0 - smoothstep(0.0, px * 1.5, min(gp.x, gp.y));
+    col = mix(col, col + float3(0.16, 0.18, 0.22), grid * 0.35);
+
+    col += float3(1.0, 0.92, 0.85) * glow * 0.45;
+    col *= 1.0 - 0.28 * dot(in.uv - 0.5, in.uv - 0.5) * 2.0;
+    return float4(col, 1.0);
+}
+"""
+        let msl = "$header\n$body"
+
+        let dev = metal.Device.default()?
+        defer dev.release()
+        let queue = dev.new_command_queue()?
+        defer queue.release()
+        let ring = dev.new_frame_ring()?
+        defer ring.release()
+        let rs = dev.new_residency_set()?
+        defer rs.release()
+        let comp = dev.new_compiler()?
+        defer comp.release()
+        let lib = comp.new_library_source(dev, msl)?
+        defer lib.release()
+        let pso = comp.new_render_pipeline(lib, "vs_main", "fs_main", .Bgra8Unorm)?
+        defer pso.release()
+
+        let u0 = dev.new_gpu_buffer<f32>(12)?
+        defer u0.release()
+        let u1 = dev.new_gpu_buffer<f32>(12)?
+        defer u1.release()
+        let u2 = dev.new_gpu_buffer<f32>(12)?
+        defer u2.release()
+        rs.add_gpu_buffer(u0)
+        rs.add_gpu_buffer(u1)
+        rs.add_gpu_buffer(u2)
+        rs.commit()
+        queue.add_residency_set(rs)
+
+        let tbl0 = dev.new_arg_table(1, 0, 0)?
+        defer tbl0.release()
+        let tbl1 = dev.new_arg_table(1, 0, 0)?
+        defer tbl1.release()
+        let tbl2 = dev.new_arg_table(1, 0, 0)?
+        defer tbl2.release()
+        tbl0.set_gpu_buffer(u0, 0)
+        tbl1.set_gpu_buffer(u1, 0)
+        tbl2.set_gpu_buffer(u2, 0)
+
+        let fb0 = dev.new_feedback()?
+        defer fb0.release()
+        let fb1 = dev.new_feedback()?
+        defer fb1.release()
+        let fb2 = dev.new_feedback()?
+        defer fb2.release()
+
+        let .Some(win) = metal_window.Window.open(1280, 720, "bloody-metal · Shader Playground", dev) else {
+            std.sys.Stdio.write_out("failed to open window\n")?
+            return
+        }
+        defer win.close()
+        win.set_min_size(320, 200)
+
+        let last_ns = std.perf.now_ns()
+        let title_t0 = last_ns
+        let frames: u64 = 0
+        let cpu_ms_sum: f64 = 0.0
+        let gpu_ms_sum: f64 = 0.0
+        let gpu_samples: u64 = 0
+
+        let shader_time: f64 = 0.0
+        let paused = false
+        let mode: u64 = 0
+        let zoom: f64 = 1.0
+        let pan_x: f64 = 0.0
+        let pan_y: f64 = 0.0
+        let mouse_x: f64 = 0.5
+        let mouse_y: f64 = 0.5
+        let dragging = false
+        let scale: f64 = win.scale()
+        let running = true
+        let clear = metal.ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+        while running && win.pump() {
+            let view_w = win.width().to_f64() / if scale > 0.0 { scale } else { 1.0 }
+            let view_h = win.height().to_f64() / if scale > 0.0 { scale } else { 1.0 }
+            let safe_w = if view_w > 1.0 { view_w } else { 1.0 }
+            let safe_h = if view_h > 1.0 { view_h } else { 1.0 }
+
+            while win.poll_event() is .Some(ev) {
+                match ev.kind {
+                    .Close => { running = false }
+                    .Resize => {
+                        if ev.scale > 0.0 { scale = ev.scale }
+                    }
+                    .MouseDown => {
+                        mouse_x = clamp_f64(ev.x / safe_w, 0.0, 1.0)
+                        mouse_y = clamp_f64(ev.y / safe_h, 0.0, 1.0)
+                        if ev.button is .Left { dragging = true }
+                    }
+                    .MouseUp => {
+                        if ev.button is .Left { dragging = false }
+                    }
+                    .MouseMove => {
+                        mouse_x = clamp_f64(ev.x / safe_w, 0.0, 1.0)
+                        mouse_y = clamp_f64(ev.y / safe_h, 0.0, 1.0)
+                        if dragging || (ev.button is .Left) {
+                            pan_x += ev.dx / safe_h * 2.0 / zoom
+                            pan_y += ev.dy / safe_h * 2.0 / zoom
+                        }
+                    }
+                    .Scroll => {
+                        let factor = clamp_f64(1.0 + ev.dy * 0.04, 0.5, 1.5)
+                        zoom = clamp_f64(zoom * factor, 0.35, 4.0)
+                    }
+                    .KeyDown => {
+                        if ev.key_code == KEY_SPACE { paused = !paused }
+                        else if ev.key_code == KEY_C { mode = (mode + 1) % 3 }
+                        else if ev.key_code == KEY_F { win.toggle_fullscreen() }
+                        else if ev.key_code == KEY_ESC { running = false }
+                        else if ev.key_code == KEY_R {
+                            zoom = 1.0
+                            pan_x = 0.0
+                            pan_y = 0.0
+                            shader_time = 0.0
+                            mode = 0
+                            paused = false
+                        }
+                    }
+                    .KeyUp | .KeyRepeat | .FocusIn | .FocusOut => {}
+                }
+            }
+            if !running { break }
+
+            let .Some(drawable) = win.next_drawable() else { continue }
+            errdefer drawable.discard()
+
+            let now_ns = std.perf.now_ns()
+            let dt = (now_ns - last_ns).to_f64() / 1_000_000_000.0
+            last_ns = now_ns
+            if !paused { shader_time += dt }
+
+            ring.begin()?
+            let submit_t0 = std.perf.now_ns()
+            let slot = ring.slot()
+            let w = win.width()
+            let h = win.height()
+
+            if slot == 0 {
+                if fb0.has_result() {
+                    gpu_ms_sum += fb0.gpu_time_ms()
+                    gpu_samples += 1
+                }
+                write_uniforms(u0, w, h, shader_time, zoom, pan_x, pan_y, mouse_x, mouse_y, mode, scale)?
+            } else if slot == 1 {
+                if fb1.has_result() {
+                    gpu_ms_sum += fb1.gpu_time_ms()
+                    gpu_samples += 1
+                }
+                write_uniforms(u1, w, h, shader_time, zoom, pan_x, pan_y, mouse_x, mouse_y, mode, scale)?
+            } else {
+                if fb2.has_result() {
+                    gpu_ms_sum += fb2.gpu_time_ms()
+                    gpu_samples += 1
+                }
+                write_uniforms(u2, w, h, shader_time, zoom, pan_x, pan_y, mouse_x, mouse_y, mode, scale)?
+            }
+
+            let vp = metal.Viewport { origin_x: 0.0, origin_y: 0.0, width: w.to_f64(), height: h.to_f64(), z_near: 0.0, z_far: 1.0 }
+            let enc = ring.begin_render(drawable.texture_view(), .DontCare, .Store, clear)?
+            enc.set_pipeline(pso)
+            enc.set_viewport(vp)
+            if slot == 0 { enc.set_fragment_arg_table(tbl0) }
+            else if slot == 1 { enc.set_fragment_arg_table(tbl1) }
+            else { enc.set_fragment_arg_table(tbl2) }
+            enc.draw(.Triangle, 0, 3, 1)
+            enc.end()
+
+            let handle = drawable.handle()
+            queue.wait_drawable(handle)
+            if slot == 0 { ring.commit_with_feedback(queue, fb0) }
+            else if slot == 1 { ring.commit_with_feedback(queue, fb1) }
+            else { ring.commit_with_feedback(queue, fb2) }
+            queue.signal_drawable(handle)
+            drawable.present()
+
+            let submit_ns = std.perf.now_ns() - submit_t0
+            cpu_ms_sum += submit_ns.to_f64() / 1_000_000.0
+            frames += 1
+
+            let title_dt = now_ns - title_t0
+            if title_dt >= 500_000_000 {
+                let fps = (frames.to_f64() * 1_000_000_000.0 / title_dt.to_f64()).to_u64()
+                let cpu_ms = cpu_ms_sum / frames.to_f64()
+                let gpu_str = if gpu_samples > 0 { fmt_ms(gpu_ms_sum / gpu_samples.to_f64()) } else { "0.00" }
+                let state = if paused { " · PAUSED" } else { "" }
+                win.set_title("Shader Playground · ${fps} FPS · CPU ${fmt_ms(cpu_ms)}ms · GPU ${gpu_str}ms · ${w}x${h}$state")
+                title_t0 = now_ns
+                frames = 0
+                cpu_ms_sum = 0.0
+                gpu_ms_sum = 0.0
+                gpu_samples = 0
+            }
+        }
+        let _ = ring.wait_idle(2000)
+        queue.remove_residency_set(rs)
+    }
+}

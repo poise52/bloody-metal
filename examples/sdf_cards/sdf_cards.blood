@@ -135,17 +135,31 @@ fragment float4 fs_main(VOut in [[stage_in]], constant FrameUniforms &u [[buffer
         let start_ns = std.perf.now_ns()
         let fps_t0 = start_ns
         let fps_frames: u64 = 0
+        let w = win.width()
+        let h = win.height()
+        let running = true
         let clear = metal.ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
-        while win.pump() {
+        while running && win.pump() {
+            while win.poll_event() is .Some(ev) {
+                match ev.kind {
+                    .Resize => {
+                        w = ev.width.to_u64()
+                        h = ev.height.to_u64()
+                    }
+                    .Close => {
+                        running = false
+                    }
+                    _ => ()
+                }
+            }
+            if !running || w == 0 || h == 0 { continue }
             let .Some(drawable) = win.next_drawable() else { continue }
             errdefer drawable.discard()
             ring.begin()?
             let slot = ring.slot()
             let now_ns = std.perf.now_ns()
             let t = ((now_ns - start_ns).to_f64() / 1000000000.0).to_f32()
-            let w = win.width()
-            let h = win.height()
 
             if slot == 0 {
                 u0.set(0, w.to_f32())?

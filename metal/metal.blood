@@ -362,20 +362,33 @@ pub fn FrameRing.begin_render_desc(r: FrameRing, desc: RenderPassDesc) -> Render
     r.cb2.begin_render_desc(desc)?
 }
 
-pub fn FrameRing.commit(mut r: FrameRing, q: CommandQueue) needs { MetalSys } {
+priv fn FrameRing.submit(mut r: FrameRing, q: CommandQueue, fb_raw: u64) needs { MetalSys } {
     let slot = r.next % 3
-    if slot == 0 {
+    let raw = if slot == 0 {
         r.cb0.end()
-        MetalSys.command_queue_commit(q.raw, r.cb0.raw)
+        r.cb0.raw
     } else if slot == 1 {
         r.cb1.end()
-        MetalSys.command_queue_commit(q.raw, r.cb1.raw)
+        r.cb1.raw
     } else {
         r.cb2.end()
-        MetalSys.command_queue_commit(q.raw, r.cb2.raw)
+        r.cb2.raw
+    }
+    if fb_raw == 0 {
+        MetalSys.command_queue_commit(q.raw, raw)
+    } else {
+        MetalSys.command_queue_commit_with_feedback(q.raw, raw, fb_raw)
     }
     MetalSys.command_queue_signal_event(q.raw, r.event.raw, r.next + 1)
     r.next = r.next + 1
+}
+
+pub fn FrameRing.commit(mut r: FrameRing, q: CommandQueue) needs { MetalSys } {
+    r.submit(q, 0)
+}
+
+pub fn FrameRing.commit_with_feedback(mut r: FrameRing, q: CommandQueue, fb: Feedback) needs { MetalSys } {
+    r.submit(q, fb.raw)
 }
 
 pub fn FrameRing.wait_idle(r: FrameRing, timeout_ms: u64) -> bool needs { MetalSys } {

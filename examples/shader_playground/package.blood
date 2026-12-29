@@ -1,0 +1,11 @@
+// Interactive Metal 4 shader playground with input, HiDPI resize, and live GPU/CPU frame timing.
+Package {
+    name: "example_shader_playground"
+    entry: "example_shader_playground.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "abi", source: .Blood }
+        Dep { name: "metal", allow_ffi: true }
+        Dep { name: "metal_window", allow_ffi: true }
+    ]
+}

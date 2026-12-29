@@ -1,7 +1,7 @@
-// Renders an offscreen triangle with Metal 4 and writes triangle.ppm.
+// Renders an offscreen triangle with Metal 4 and writes triangle.png.
 namespace example_triangle
 
-pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { metal.MetalError, std.sys.IoError } {
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { metal.MetalError, image.Error, std.sys.IoError } {
     provide { metal.MetalSys } {
         let w: u64 = 640
         let h: u64 = 480
@@ -58,19 +58,10 @@ fragment float4 fs_main(VOut in [[stage_in]]) {
         let pixels = Vec.filled<u8>(bpr * h, 0)
         tex.read_rgba(mut pixels.items.slice_mut(0, bpr * h), bpr)?
 
-        let out = std.bytes.Bytes.with_capacity(w * h * 3 + 32)
-        out.push_str("P6\n$w $h\n255\n")
-        for y in 0..h {
-            let row = y * bpr
-            for x in 0..w {
-                let p = row + x * 4
-                out.push_byte(pixels[p])
-                out.push_byte(pixels[p + 1])
-                out.push_byte(pixels[p + 2])
-            }
-        }
-        std.sys.Fs.write("triangle.ppm", std.bytes.Bytes.into_vec(move out))?
-        std.sys.Stdio.write_out("rendered triangle.ppm (${w}x${h}) on ${dev.name()}\n")?
+        let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+        let png = image.png_encode(img)?
+        std.sys.Fs.write("triangle.png", png)?
+        std.sys.Stdio.write_out("rendered triangle.png (${w}x${h}) on ${dev.name()}\n")?
 
         queue.remove_residency_set(rs)
     }
