@@ -7,7 +7,8 @@ This runbook protects `bloody-metal` against breaking changes in pre-1.0 Blood r
 | `bloody-metal` tag | Blood toolchain | macOS / Metal |
 | --- | --- | --- |
 | `v1.0.0` | `0.0.25` | macOS `26.0+` Apple Silicon (`MTL4*`) |
-| `main` (`622ec69+`) | `0.0.25` | macOS `26.0+` Apple Silicon (`MTL4*`, Waves 1–3) |
+| `main` (`622ec69`) | `0.0.25` | macOS `26.0+` Apple Silicon (`MTL4*`, Waves 1–3) |
+| `main` (current) | `0.0.26` | macOS `26.0+` Apple Silicon (`MTL4*`, Waves 1–3) |
 
 > **Why tags matter:** `toolchain: "X.Y.Z"` in `workspace.blood` only controls local builds inside this repo. When a downstream project adds `bloody-metal` via `.Git`, Blood compiles `metal/` with **the consumer's** compiler version. Tag each Blood migration separately so older projects stay pinned to a working tag.
 
