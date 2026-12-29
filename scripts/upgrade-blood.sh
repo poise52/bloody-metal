@@ -102,7 +102,7 @@ fi
 
 echo "=== Applying upgrade ${CUR_VER} -> ${TARGET_VER} ==="
 BLOOD_TOOLCHAIN="$TARGET_VER" blood pkg update
-BLOOD_TOOLCHAIN="$TARGET_VER" blood rewrite --to "$TARGET_VER" --from "$CUR_VER" --apply
+BLOOD_TOOLCHAIN="$TARGET_VER" blood rewrite --to "$TARGET_VER" --from "$CUR_VER" --apply --allow-dirty
 BLOOD_TOOLCHAIN="$TARGET_VER" blood pkg lock
 BLOOD_TOOLCHAIN="$TARGET_VER" blood pkg fetch
 BLOOD_TOOLCHAIN="$TARGET_VER" blood lint --fix || true
