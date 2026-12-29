@@ -30,6 +30,8 @@ The 24-test suite includes:
 | --- | --- | --- |
 | `example_compute.main` (`vec_add`, 1,048,576 floats) | `3431 us`, `last=1048576.5` | End-to-end verified run on Apple M4 |
 | `example_mesh_or_rt.main` (16-petal procedural rosette, 640×480) | `1609875 ns` (`38637 ticks @ 24000000Hz`) | `MTL4MeshRenderPipeline` + `MTL4CounterHeap` (verifier run; earlier run: `1923916 ns` / `46174 ticks`) |
+| `example_shader_playground.main` (live window, `1280×720`) | `100 FPS`, `CPU 0.09 ms`, `GPU 0.89 ms` | Observed in captured window title HUD (`docs/media/shader_playground.png`) |
+| `example_sdf_cards.main` (live window, `1280×720`) | `99 FPS` | Observed in captured window title HUD (`docs/media/sdf_cards.png`) |
 
 ## Native binary sizes
 

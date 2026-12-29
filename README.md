@@ -1,8 +1,20 @@
 # bloody-metal
 
-Native **Metal 4 (`MTL4*`)** bindings for **Blood (`0.0.25`)** on Apple Silicon.
+**Native Metal 4 (`MTL4*`) bindings for Blood (`0.0.25`) on Apple Silicon — `236K–481K` native binaries, linear GPU handles, zero-alloc frame loop, no `xcrun metal` needed.**
 
-[English](README.md) | [Русский](lang/README.ru.md)
+[![blood.so](https://blood.so/badges/poise52--bloody-metal.svg)](https://blood.so/project/poise52--bloody-metal/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) · [English](README.md) | [Русский](lang/README.ru.md)
+
+| `shader_playground` · `100 FPS · CPU 0.09 ms · GPU 0.89 ms` | `sdf_cards` · `99 FPS` |
+| :---: | :---: |
+| ![Interactive Metal 4 shader playground running at 100 FPS](docs/media/shader_playground.gif) | ![Triple-buffered SDF cards with analytic Gaussian shadows running at 99 FPS](docs/media/sdf_cards.gif) |
+
+**Apple M4 (macOS `27.2.1`, Blood `0.0.25`):** `236K–481K` native binaries · `100 FPS` (`CPU 0.09 ms` / `GPU 0.89 ms`) · `0 heap allocs/frame` (`@budget(max_heap_allocs: 0)`) · `24/24` tests · `0` lint findings.
+
+## Offscreen gallery
+
+| `mesh_or_rt` · `MTL4MeshRenderPipeline` (`1.61 ms` GPU) | `textured_cube` · depth + sampler + `abi.Metal` | `triangle` · offscreen Metal 4 |
+| :---: | :---: | :---: |
+| ![16-petal faceted mesh shader rosette](docs/media/mesh_or_rt.png) | ![Lit 3D checkerboard textured cube with depth buffer](docs/media/textured_cube.png) | ![Offscreen Metal 4 triangle](docs/media/triangle.png) |
 
 ## Features
 
@@ -20,7 +32,7 @@ Native **Metal 4 (`MTL4*`)** bindings for **Blood (`0.0.25`)** on Apple Silicon.
 - **Textures, samplers and full render pipeline:** `TextureDesc` (`2D`, `2DArray`, `Cube`, `3D`, mipmaps, MSAA), `SamplerDesc`, depth/stencil attachments, `BlendMode`, MRT, `IndexBuffer` (`u16`/`u32`), vertex descriptors, scissor/cull/winding, copy/blit operations, and barriers.
 - **Desktop windowing (`metal_window/`):** `CAMetalDisplayLink` frame pacing (ProMotion, guarded for macOS 14+), ring-buffered typed input queue (`EventKind`, `MouseButton`, `Modifiers`, `WindowEvent`, `poll_event`), HiDPI scaling, fullscreen toggle, cursor visibility, and min/max size limits.
 - **Linear safety & zero-alloc hot loop:** Every GPU handle is a `linear struct` checked at compile time (`defer` / `errdefer`). `@derive(abi.Metal)` generates MSL headers directly from Blood `@repr(C)` types. `FrameRing` passes `@budget(max_heap_allocs: 0)`.
-- **Verified tiny native binaries:** `compute` `236K`, `sdf_cards` `255K`, `shader_playground` `256K`, `mesh_or_rt` `447K`, `triangle` `448K`, `textured_cube` `481K` — see [docs/benchmarks.md](docs/benchmarks.md).
+- **Tiny native binaries:** `compute` `236K`, `sdf_cards` `255K`, `shader_playground` `256K`, `mesh_or_rt` `447K`, `triangle` `448K`, `textured_cube` `481K` — see [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Requirements
 
@@ -90,6 +102,7 @@ For windowed apps add `metal_window` the same way (`path: "metal_window"`, `allo
 | `examples/shader_playground/` | Interactive Metal 4 playground with mouse/scroll/keyboard controls and live FPS / CPU / GPU HUD |
 | `.github/workflows/ci.yml` | GitHub Actions CI (`macos-26`, syntax checks, lint, tests, all 6 example builds) |
 | `docs/benchmarks.md` | Verified Apple M4 benchmarks, binary sizes, and SDK findings |
+| `docs/media/` | Captured screenshots and GIF loops from the examples |
 
 ## License
 

@@ -1,8 +1,20 @@
 # bloody-metal
 
-Нативные биндинги **Metal 4 (`MTL4*`)** для **Blood (`0.0.25`)** на Apple Silicon.
+**Нативные биндинги Metal 4 (`MTL4*`) для Blood (`0.0.25`) на Apple Silicon — бинарники `236K–481K`, `linear`-хэндлы GPU, цикл кадров без аллокаций и без `xcrun metal`.**
 
-[English](../README.md) | [Русский](README.ru.md)
+[![blood.so](https://blood.so/badges/poise52--bloody-metal.svg)](https://blood.so/project/poise52--bloody-metal/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE) · [English](../README.md) | [Русский](README.ru.md)
+
+| `shader_playground` · `100 FPS · CPU 0.09 ms · GPU 0.89 ms` | `sdf_cards` · `99 FPS` |
+| :---: | :---: |
+| ![Интерактивный shader playground на Metal 4 при 100 FPS](../docs/media/shader_playground.gif) | ![Triple-buffered SDF-карточки с мягкими тенями при 99 FPS](../docs/media/sdf_cards.gif) |
+
+**Apple M4 (macOS `27.2.1`, Blood `0.0.25`):** бинарники `236K–481K` · `100 FPS` (`CPU 0.09 ms` / `GPU 0.89 ms`) · `0 heap allocs/frame` (`@budget(max_heap_allocs: 0)`) · `24/24` тестов · `0` lint findings.
+
+## Офскрин-галерея
+
+| `mesh_or_rt` · `MTL4MeshRenderPipeline` (`1.61 ms` GPU) | `textured_cube` · depth + sampler + `abi.Metal` | `triangle` · офскрин Metal 4 |
+| :---: | :---: | :---: |
+| ![16-лепестковая процедурная розетка на mesh shader](../docs/media/mesh_or_rt.png) | ![3D-куб с шахматной текстурой, освещением и depth buffer](../docs/media/textured_cube.png) | ![Офскрин-треугольник Metal 4](../docs/media/triangle.png) |
 
 ## Возможности
 
@@ -90,6 +102,7 @@ deps: [
 | `examples/shader_playground/` | Интерактивный playground с мышью/скроллом/клавиатурой и живым FPS / CPU / GPU HUD |
 | `.github/workflows/ci.yml` | GitHub Actions CI (`macos-26`, syntax checks, lint, тесты, сборка всех 6 примеров) |
 | `docs/benchmarks.md` | Проверенные замеры на Apple M4, размеры бинарников и заметки по SDK |
+| `docs/media/` | Скриншоты и GIF-лупы, снятые с живых и офскрин-примеров |
 
 ## Лицензия
 
