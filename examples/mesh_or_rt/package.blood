@@ -1,6 +1,7 @@
 // Offscreen Metal 4 object/mesh shader example with GPU timestamp counters and PNG output.
 Package {
     name: "example_mesh_or_rt"
+    version: "1.1.2"
     entry: "example_mesh_or_rt.main"
     caps: [.Fs, .Stdio]
     deps: [

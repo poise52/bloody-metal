@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-29
+
+### Fixed
+
+- Ignored `.blood/` in `.gitignore` (`BLOOD_STORE_NOT_IGNORED`).
+- Added `SECURITY.md` with private vulnerability reporting guidance (`SECURITY_MD_MISSING`).
+- Added explicit `version: "1.1.2"` to all `package.blood` manifests (`VERSION_MISSING`).
+
 ## [1.0.0] - Unreleased
 
 ### Added

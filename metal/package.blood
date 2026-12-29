@@ -1,6 +1,7 @@
 // Headless Metal 4 bindings package linking the native Objective-C shim on macOS.
 Package {
     name: "metal"
+    version: "1.1.2"
     caps: []
     test_caps: [.Fs, .Env, .Process, .Stdio]
     ffi: Ffi {

@@ -1,6 +1,7 @@
 // Minimal runnable offscreen Metal 4 triangle example exporting a PNG image.
 Package {
     name: "example_triangle"
+    version: "1.1.2"
     entry: "example_triangle.main"
     caps: [.Fs, .Stdio]
     deps: [
